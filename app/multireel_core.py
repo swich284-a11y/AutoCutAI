@@ -4,7 +4,7 @@ import math
 import re
 
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 TIME = r"\d{1,3}:[0-5]\d:[0-5]\d(?:[.,]\d{1,3})?"
 RANGE_RE = re.compile(

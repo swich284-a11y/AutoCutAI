@@ -212,7 +212,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT, resource_path
 
 
 def timestamp(seconds):
@@ -570,8 +570,8 @@ class DirectorPanel(QWidget):
         self.minutes.setSuffix(" мин.")
 
         self.minutes.setStyleSheet(
-            "background: #1B1B24;"
-            "border: 1px solid #30303D;"
+            "background: #151C2B;"
+            "border: 1px solid #2A3652;"
             "border-radius: 7px;"
             "padding: 6px;"
         )
@@ -662,12 +662,12 @@ class DirectorPanel(QWidget):
 
         self.progress.setStyleSheet(
             "QProgressBar {"
-            "background: #252535;"
+            "background: #182035;"
             "border: none;"
             "border-radius: 3px;"
             "}"
             "QProgressBar::chunk {"
-            "background: #8965FF;"
+            "background: #8B5CF6;"
             "border-radius: 3px;"
             "}"
         )
@@ -904,7 +904,7 @@ class DirectorPanel(QWidget):
         # Системная инструкция
 
         # SMART_DIRECTOR_042
-        prompt_dir = ROOT / 'prompts'
+        prompt_dir = resource_path("prompts")
 
         try:
             system_text = (
@@ -1154,7 +1154,7 @@ class DirectorPanel(QWidget):
             for index, path in enumerate(paths)
         ]
         summary = (
-            "МУЛЬТИ-РОЛИК AutoCut AI v0.6.0\n\n"
+            "МУЛЬТИ-РОЛИК AutoCut AI v0.7.0\n\n"
             f"Файлов: {len(paths)}\n"
             f"Стиль: {style_name}\n"
             + (
@@ -1358,6 +1358,7 @@ class DirectorPanel(QWidget):
             / "plans"
             / f"{name}_plan.txt"
         )
+        (ROOT / "exports" / "plans").mkdir(parents=True, exist_ok=True)
 
         path, _ = QFileDialog.getSaveFileName(
             self,

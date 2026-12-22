@@ -1,57 +1,91 @@
-# AutoCut AI v0.6.0
+# AutoCut AI v0.7.0
 
-Desktop video editor (Python + PySide6 + FFmpeg) with an AI director.
+Комедийный видеоредактор для Windows: Python + PySide6 + FFmpeg.
+Из нескольких длинных видео он собирает один динамичный ролик, опираясь
+на расшифровку речи, карту событий и (в одиночном режиме) кадры.
 
-## What is new in 0.6.0
+## Что нового в 0.7.0
 
-- Multi-video comedy reel: every file in the media library is analyzed,
-  candidates are collected in chunks, then a second AI pass picks and
-  orders the best moments into one video.
-- Multi-source rendering: a single output MP4 can contain clips from many
-  source files, each cut from its own file.
-- Transcripts and event maps are cached per source and reused across runs.
-- Whisper model is no longer reloaded for every file.
-- Anti-loop overlap checks are now per source, so identical timestamps in
-  different files no longer cancel each other.
-- New prompt `prompts/multireel.txt` focused on honest comedy selection,
-  callback ideas, short scenes and strict duration limits.
+- **Готовый Windows `.exe`** без командной строки: PyInstaller + GitHub Actions.
+- **Новый интерфейс**: тёмная «студийная» тема, аккуратные карточки,
+  вкладки, drag-and-drop видео, статусные подсказки, иконка приложения.
+- **Новый плеер**: собственная панель с крупной кнопкой Play, перемоткой
+  по клику, скоростью 0.5×–2×, громкостью, fullscreen, таймкодом и
+  предпросмотром ровно выбранного фрагмента из плана монтажа.
+- **Новые промпты v0.7**:
+  - `prompts/director.txt` — старший комедийный режиссёр: механика шутки,
+    подготовка → удар → реакция, честная оценка, строгие таймкоды;
+  - `prompts/humor_hybrid.txt` — комедийный редактор: пять проверок,
+    калибровка оценок, антикринж, callbacks, визуальный и игровой юмор;
+  - `prompts/multireel.txt` — двухпроходный мультиролик: 1-й проход ищет
+    кандидатов во всех файлах, 2-й выбирает и упорядочивает лучшие карточки;
+  - `prompts/assistant.txt` — встроенный помощник по работе с приложением.
+- **Мультиролик**: все видео медиатеки анализируются по частям, кандидаты
+  собираются в общий пул, затем второй проход выбирает и упорядочивает их
+  в один ролик. Рендер берёт каждый фрагмент из своего исходника.
+- **Пути для exe**: `app/paths.py` разделяет папку данных (рядом с exe)
+  и встроенные ресурсы (`_MEIPASS`), поэтому промпты и иконка работают
+  и в исходниках, и в собранном exe.
+- Кэши расшифровок и событий переиспользуются между запусками.
 
-## How to update on Windows
+## Запуск на Windows
 
-1. Put `update_v060.py` into `C:\AutoCutAI` (next to `start.bat`).
-2. Open CMD and run:
+1. Скачайте `AutoCutAI.exe` из раздела **Releases** или из артефакта
+   GitHub Actions (сборка `Build Windows EXE`).
+2. Положите его в `C:\AutoCutAI` рядом с папками `models`, `config`,
+   `cache` и `exports` — так приложение сразу увидит скачанные модели Whisper
+   и ваши настройки. Если положить exe в другое место, он создаст свои
+   папки при первом запуске, а модель Whisper скачает в `models\whisper`.
+3. Запустите `AutoCutAI.exe`. Консоль не открывается.
+4. Если нужен запуск из исходников, используйте `.venv\Scripts\python.exe app\main.py`
+   (старый `start.bat` оставлен для совместимости).
 
-   ```cmd
-   cd /d C:\AutoCutAI
-   .venv\Scripts\python.exe update_v060.py
-   ```
+Для Keyring на Windows используется системное хранилище учётных данных.
+Ключ API не записывается в файлы проекта.
 
-3. Start the app with `start.bat`.
+## Как собрать exe
 
-The updater downloads the current source from GitHub, checks Python syntax,
-backs up `app` and `prompts` into `backups\before_v060_<date>_<time>`, and
-rolls back automatically if writing fails.
+Push в `main` запускает `.github/workflows/build-windows.yml`; также можно
+запустить сборку вручную через **Actions → Build Windows EXE → Run workflow**.
+Готовый файл лежит в артефакте `AutoCutAI-Windows`.
 
-## Multi-reel mode
+Локальная сборка на Windows:
 
-1. Add all videos to the media library (Вкладка «Медиатека»).
-2. Open «Режиссёр» and keep «Мульти-ролик: все видео медиатеки» checked.
-3. Choose the style, duration and write what you want in your own words.
-4. Press «Создать план монтажа». The app will transcribe and scan events
-   for every file, then make two API passes.
-5. Press «Монтаж» -> «От режиссёра» and start rendering.
+```bat
+python -m pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm --clean AutoCutAI.spec
+```
 
-## Honest limitations
+## Рабочий процесс
 
-- The AI works with transcripts and numeric event maps, not actual
-  video frames in multi-reel mode. It cannot verify visual gags or
-  laughter by sound alone.
-- Humor quality depends on the source material, the model, and the
-  prompt. The app removes obvious weak candidates and avoids invented
-  jokes, but it cannot guarantee that every moment is funny to every
-  viewer.
-- Everything is saved only after the plan is approved; originals are
-  never modified.
-- The full workflow was tested locally with unit checks, a mocked API
-  run, and a real multi-source FFmpeg render. A Windows run with the
-  user's real footage is still required.
+1. Добавьте видео кнопкой импорта или перетащите файлы в окно.
+2. Вкладка **«Анализ»** — расшифровка речи (faster-whisper).
+3. Вкладка **«События»** — карта движения, смен сцен, громкости и тишины.
+4. Вкладка **«Режиссёр»** — выберите стиль, длительность, пожелания.
+   Для нескольких файлов включите мульти-режим и отметьте источники анализа.
+   Если длительность = 0, режиссёр сам определяет оптимальную.
+5. Сохраните план и откройте **«Монтаж»** — проверьте фрагменты в плеере
+   и запустите рендер. Готовые видео: `exports\videos`.
+6. **«Чат»** — встроенный помощник с подсказками по настройкам и workflow.
+
+## Ограничения
+
+- AI работает с расшифровкой и событиями, а не со всем видео; в мульти-режиме
+  кадры не передаются. Он не может «увидеть» визуальную шутку, если её нет
+  в тексте или событиях.
+- Качество юмора зависит от исходников, модели и промптов. Приложение
+  отсекает слабые и недостоверные кандидаты, но не гарантирует, что каждый
+  момент покажется смешным каждому зрителю.
+- Громкость не равна смеху: события помогают найти реакцию, но не заменяют
+  её.
+- Расшифровка может ошибаться; `[ASR?]` помечает сомнительные места.
+- Исходники не изменяются; готовый ролик и план сохраняются отдельно.
+
+## Проверка
+
+Локально проверены: импорт всех модулей и runtime-зависимостей, запуск окна
+без дисплея (`QT_QPA_PLATFORM=offscreen`), загрузка промптов, создание
+проекта, работа плеера, декодеры планов, рендер фрагментов и многопроходный
+multireel через mock API. Сборка Windows exe проверяется GitHub Actions;
+реальный запуск на вашем ПК с вашими моделями и видео нужно проверить
+после скачивания exe.

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import uuid
 
-ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT
 
 import imageio_ffmpeg
 
@@ -505,10 +505,10 @@ class RenderPanel(QWidget):
         self.info.setTextFormat(Qt.PlainText)
 
         self.info.setStyleSheet(
-            "background: #1B1B24;"
+            "background: #151C2B;"
             "padding: 10px;"
             "border-radius: 8px;"
-            "color: #CCBBFF;"
+            "color: #C4B5FD;"
         )
 
         controls.addWidget(self.info)
@@ -626,15 +626,15 @@ class RenderPanel(QWidget):
 
         self.progress.setStyleSheet(
             "QProgressBar {"
-            "background: #242431;"
-            "border: 1px solid #393948;"
+            "background: #182035;"
+            "border: 1px solid #2B3857;"
             "border-radius: 6px;"
             "min-height: 19px;"
             "text-align: center;"
             "color: white;"
             "}"
             "QProgressBar::chunk {"
-            "background: #7953ED;"
+            "background: #8B5CF6;"
             "border-radius: 5px;"
             "}"
         )
@@ -689,6 +689,7 @@ class RenderPanel(QWidget):
 
     def load_plan(self):
         source = self.selected_source()
+        (ROOT / "exports" / "plans").mkdir(parents=True, exist_ok=True)
 
         file, _ = QFileDialog.getOpenFileName(
             self,
@@ -1073,11 +1074,14 @@ class RenderPanel(QWidget):
 
         self.editor.media.setCurrentRow(row)
 
-        self.editor.player.setPosition(
-            int(clip["start"] * 1000)
+        self.editor.player.play_clip(
+            source,
+            clip.get("start", 0),
+            clip.get(
+                "end",
+                clip.get("start", 0) + clip.get("duration", 0),
+            ),
         )
-
-        self.editor.player.play()
 
     # ----------------------------------------
 

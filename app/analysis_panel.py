@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (
     QMessageBox
 )
 
-ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT
+
 MODEL_DIR = ROOT / "models" / "whisper"
 CACHE_DIR = ROOT / "cache" / "transcripts"
 _MODEL_CACHE = {}
@@ -334,15 +335,15 @@ class AnalysisPanel(QWidget):
 
         self.progress.setStyleSheet("""
             QProgressBar {
-                background: #242431;
-                border: 1px solid #393948;
+                background: #182035;
+                border: 1px solid #2B3857;
                 border-radius: 6px;
                 min-height: 18px;
                 text-align: center;
                 color: white;
             }
             QProgressBar::chunk {
-                background: #7953ED;
+                background: #8B5CF6;
                 border-radius: 5px;
             }
         """)
@@ -563,6 +564,7 @@ class AnalysisPanel(QWidget):
             return
 
         source = Path(self.result["source"]).stem
+        (ROOT / "exports").mkdir(parents=True, exist_ok=True)
 
         path, _ = QFileDialog.getSaveFileName(
             self,

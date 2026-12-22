@@ -4,3 +4,4 @@ keyring>=25,<27
 faster-whisper>=1.1,<2
 imageio-ffmpeg>=0.5,<1
 numpy>=1.26,<3
+av>=12,<17

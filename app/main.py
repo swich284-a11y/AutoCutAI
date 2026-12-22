@@ -1,125 +1,59 @@
+"""AutoCut AI — окно приложения и главная логика."""
 
-import sys
 import json
-import requests
-import keyring
-from analysis_panel import AnalysisPanel
-from events_panel import EventsPanel
-from director_panel import DirectorPanel
-from render_panel import RenderPanel
-
+import sys
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import (
-    Qt, QUrl, QThread, Signal
-)
+import keyring
+import requests
+from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtGui import QIcon
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget,
-    QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QListWidget, QFileDialog,
-    QTextEdit, QLineEdit, QComboBox,
-    QSlider, QMessageBox, QSplitter,
-    QTabWidget, QCheckBox
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtMultimedia import (
-    QMediaPlayer, QAudioOutput
-)
-from PySide6.QtMultimediaWidgets import QVideoWidget
 
+from analysis_panel import AnalysisPanel
+from director_panel import DirectorPanel
+from events_panel import EventsPanel
+from paths import ROOT, resource_path
+from player_widget import PlayerPanel
+from render_panel import RenderPanel
+from theme import STYLE
 
-ROOT = Path(__file__).resolve().parent.parent
+APP_VERSION = "0.7.0"
 CONFIG = ROOT / "config" / "settings.json"
+VIDEO_EXTENSIONS = {
+    ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mts",
+    ".mpg", ".mpeg", ".wmv", ".flv", ".ts",
+}
+ASSISTANT_FALLBACK = (
+    "Ты — встроенный помощник видеоредактора AutoCut AI. "
+    "Отвечай по-русски, коротко и по делу. Помогай придумывать идеи, "
+    "сценарии, шутки и планы монтажа. Ты не видишь содержимое видео и не "
+    "можешь выполнять монтаж сам: не выдумывай детали роликов и не "
+    "утверждай, что уже что-то смонтировал."
+)
 
-STYLE = """
-QWidget {
-    background-color: #101014;
-    color: #ECECF3;
-    font-family: "Segoe UI";
-    font-size: 13px;
-}
-QPushButton {
-    background-color: #282833;
-    border: 1px solid #363643;
-    border-radius: 8px;
-    padding: 10px;
-}
-QPushButton:hover {
-    background-color: #383847;
-    border-color: #8965FF;
-}
-QPushButton:pressed {
-    background-color: #6744DF;
-}
-QPushButton:disabled {
-    color: #777780;
-}
-QPushButton#primary {
-    background-color: #7953ED;
-    color: white;
-    font-weight: 600;
-    border: none;
-}
-QPushButton#primary:hover {
-    background-color: #926FFF;
-}
-QLineEdit, QTextEdit, QListWidget, QComboBox {
-    background-color: #1B1B24;
-    border: 1px solid #30303D;
-    border-radius: 8px;
-    padding: 9px;
-    selection-background-color: #7953ED;
-}
-QListWidget::item {
-    padding: 9px;
-    border-radius: 5px;
-}
-QListWidget::item:selected {
-    background-color: #5535A0;
-}
-QListWidget::item:hover {
-    background-color: #31313E;
-}
-QLabel#logo {
-    color: #AB91FF;
-    font-size: 24px;
-    font-weight: 700;
-}
-QLabel#title {
-    font-size: 16px;
-    font-weight: 600;
-}
-QLabel#muted {
-    color: #9999AA;
-}
-QTabWidget::pane {
-    border: 0px;
-}
-QTabBar::tab {
-    padding: 11px 15px;
-    background: #1B1B24;
-    color: #AAAAAC;
-    border-radius: 6px;
-}
-QTabBar::tab:selected {
-    background: #7953ED;
-    color: white;
-}
-QSlider::groove:horizontal {
-    height: 5px;
-    background: #343442;
-    border-radius: 2px;
-}
-QSlider::handle:horizontal {
-    background: #A486FF;
-    width: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QSplitter::handle {
-    background: #252531;
-}
-"""
 
 def normalize_url(value):
     value = value.strip().rstrip("/")
@@ -143,6 +77,13 @@ def normalize_url(value):
         )
 
     return value
+
+
+def load_prompt(name, fallback=""):
+    try:
+        return resource_path("prompts", name).read_text(encoding="utf-8")
+    except OSError:
+        return fallback
 
 
 class APIWorker(QThread):
@@ -265,9 +206,13 @@ class AutoCut(QMainWindow):
     def __init__(self):
         super().__init__()
 
-        self.setWindowTitle("AutoCut AI — v0.6.0")
-        self.resize(1440, 850)
-        self.setMinimumSize(1050, 650)
+        self.setWindowTitle(f"AutoCut AI — v{APP_VERSION} Studio")
+        self.resize(1480, 900)
+        self.setMinimumSize(1120, 700)
+        self.setAcceptDrops(True)
+        icon_path = resource_path("assets", "icon.png")
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
         self.files = []
         self.history = []
@@ -276,182 +221,232 @@ class AutoCut(QMainWindow):
         self.pending_message = ""
         self.key_base = None
 
-        content = QWidget()
+        content = QFrame()
+        content.setObjectName("root")
         self.setCentralWidget(content)
 
         root = QVBoxLayout(content)
-        root.setContentsMargins(18, 15, 18, 15)
-        root.setSpacing(15)
+        root.setContentsMargins(22, 18, 22, 16)
+        root.setSpacing(14)
 
-        header = QHBoxLayout()
+        self._build_header(root)
 
-        logo = QLabel("◆ AutoCut AI")
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setHandleWidth(6)
+        splitter.setChildrenCollapsible(False)
+        root.addWidget(splitter, 1)
+
+        splitter.addWidget(self._build_media_panel())
+
+        self.player = PlayerPanel()
+        self.player_panel = self.player
+        self.video_title = self.player.video_title
+        self.video = self.player.video
+        self.audio = self.player.audio
+        self.seek = self.player.seek
+        self.time = self.player.time
+        self.player.player.errorOccurred.connect(self.playback_error)
+        splitter.addWidget(self.player)
+
+        splitter.addWidget(self._build_side_panel())
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([245, 760, 470])
+
+        footer = QHBoxLayout()
+        self.status = QLabel("● Готово")
+        self.status.setObjectName("statusPill")
+        footer.addWidget(self.status)
+        hint = QLabel(
+            "Перетащите видео в окно · Пробел — пауза · "
+            "←/→ — ±5 секунд · F — весь экран"
+        )
+        hint.setObjectName("muted")
+        footer.addWidget(hint)
+        footer.addStretch()
+        version_hint = QLabel(f"v{APP_VERSION} · Studio edition")
+        version_hint.setObjectName("muted")
+        footer.addWidget(version_hint)
+        root.addLayout(footer)
+
+        self.load_config()
+        self.api_url.textChanged.connect(self.url_changed)
+
+    # ----------------------------------------
+    def _build_header(self, root):
+        header = QFrame()
+        header.setObjectName("headerCard")
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(22, 16, 22, 16)
+        layout.setSpacing(14)
+
+        mark = QLabel("✦")
+        mark.setObjectName("logoBadge")
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setFixedSize(46, 46)
+        layout.addWidget(mark)
+
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        logo = QLabel("AutoCut AI")
         logo.setObjectName("logo")
-        header.addWidget(logo)
+        titles.addWidget(logo)
+        tagline = QLabel("УМНАЯ НАРЕЗКА И МОНТАЖ ВИДЕО · STUDIO")
+        tagline.setObjectName("tagline")
+        titles.addWidget(tagline)
+        layout.addLayout(titles)
 
-        version = QLabel("v0.6.0  •  Studio")
-        version.setObjectName("muted")
-        header.addWidget(version)
-
-        header.addStretch()
+        version = QLabel(f"v{APP_VERSION}")
+        version.setObjectName("versionPill")
+        layout.addWidget(version)
+        layout.addStretch()
 
         for name, action in [
-            ("Новый проект", self.new_project),
+            ("＋ Новый проект", self.new_project),
             ("Открыть", self.open_project),
             ("Сохранить", self.save_project),
         ]:
             button = QPushButton(name)
+            button.setObjectName("ghost")
             button.clicked.connect(action)
-            header.addWidget(button)
+            layout.addWidget(button)
+        root.addWidget(header)
 
-        root.addLayout(header)
+    def _build_media_panel(self):
+        left = QFrame()
+        left.setObjectName("mediaPanel")
+        left.setMinimumWidth(220)
+        left.setMaximumWidth(320)
+        layout = QVBoxLayout(left)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
 
-        splitter = QSplitter(Qt.Horizontal)
-        splitter.setHandleWidth(3)
-        root.addWidget(splitter, 1)
-
-        # Медиатека
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-
-        media_title = QLabel("Медиатека")
-        media_title.setObjectName("title")
-        left_layout.addWidget(media_title)
+        heading = QHBoxLayout()
+        title = QLabel("МЕДИАТЕКА")
+        title.setObjectName("eyebrow")
+        heading.addWidget(title)
+        heading.addStretch()
+        self.counter = QLabel("0")
+        self.counter.setObjectName("counterPill")
+        heading.addWidget(self.counter)
+        layout.addLayout(heading)
 
         add = QPushButton("＋ Импорт видео")
         add.setObjectName("primary")
         add.clicked.connect(self.import_video)
-        left_layout.addWidget(add)
+        layout.addWidget(add)
+
+        drop_hint = QLabel("или перетащите файлы сюда")
+        drop_hint.setObjectName("muted")
+        drop_hint.setAlignment(Qt.AlignCenter)
+        layout.addWidget(drop_hint)
 
         self.media = QListWidget()
+        self.media.setObjectName("mediaList")
+        self.media.setSpacing(2)
         self.media.currentRowChanged.connect(self.select_video)
-        left_layout.addWidget(self.media)
+        layout.addWidget(self.media, 1)
 
         remove = QPushButton("Удалить из проекта")
+        remove.setObjectName("ghost")
         remove.clicked.connect(self.remove_video)
-        left_layout.addWidget(remove)
+        layout.addWidget(remove)
+        return left
 
-        self.counter = QLabel("Видео: 0")
-        self.counter.setObjectName("muted")
-        left_layout.addWidget(self.counter)
+    def _build_side_panel(self):
+        side = QFrame()
+        side.setObjectName("sidePanel")
+        side.setMinimumWidth(390)
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(10, 10, 10, 10)
+        side_layout.setSpacing(8)
 
-        splitter.addWidget(left)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.tabBar().setUsesScrollButtons(True)
+        side_layout.addWidget(self.tabs)
 
-        # Видеоплеер
-        center = QWidget()
-        center_layout = QVBoxLayout(center)
-
-        self.video_title = QLabel("Предпросмотр")
-        self.video_title.setObjectName("title")
-        center_layout.addWidget(self.video_title)
-
-        self.video = QVideoWidget()
-        self.video.setMinimumWidth(350)
-        center_layout.addWidget(self.video, 1)
-
-        self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
-        self.audio.setVolume(0.7)
-
-        self.player.setAudioOutput(self.audio)
-        self.player.setVideoOutput(self.video)
-
-        self.seek = QSlider(Qt.Horizontal)
-        self.seek.setRange(0, 0)
-        self.seek.sliderMoved.connect(self.player.setPosition)
-        center_layout.addWidget(self.seek)
-
-        controls = QHBoxLayout()
-
-        for label, action in [
-            ("−5 сек", lambda: self.jump(-5000)),
-            ("▶", self.player.play),
-            ("Ⅱ", self.player.pause),
-            ("■", self.player.stop),
-            ("+5 сек", lambda: self.jump(5000)),
-        ]:
-            btn = QPushButton(label)
-            btn.clicked.connect(action)
-            controls.addWidget(btn)
-
-        self.time = QLabel("00:00 / 00:00")
-        controls.addWidget(self.time)
-
-        center_layout.addLayout(controls)
-
-        volume_layout = QHBoxLayout()
-        volume_layout.addWidget(QLabel("Громкость"))
-
-        volume = QSlider(Qt.Horizontal)
-        volume.setRange(0, 100)
-        volume.setValue(70)
-        volume.valueChanged.connect(
-            lambda value: self.audio.setVolume(value / 100)
-        )
-
-        volume_layout.addWidget(volume)
-        center_layout.addLayout(volume_layout)
-
-        self.player.durationChanged.connect(
-            lambda duration: self.seek.setRange(0, duration)
-        )
-        self.player.positionChanged.connect(self.update_time)
-        self.player.errorOccurred.connect(self.playback_error)
-
-        splitter.addWidget(center)
-
-        # Правая панель
-        tabs = QTabWidget()
-
+        # ------------------------------- чат
         chat_widget = QWidget()
         chat_layout = QVBoxLayout(chat_widget)
+        chat_layout.setContentsMargins(10, 8, 10, 10)
+        chat_layout.setSpacing(10)
 
-        chat_title = QLabel("✦ AI Assistant")
+        eyebrow = QLabel("АССИСТЕНТ")
+        eyebrow.setObjectName("eyebrow")
+        chat_layout.addWidget(eyebrow)
+        chat_title = QLabel("AI-помощник")
         chat_title.setObjectName("title")
         chat_layout.addWidget(chat_title)
+        chat_hint = QLabel(
+            "Идеи, сценарии, шутки и разбор плана монтажа. "
+            "Помощник не видит ваши файлы и не меняет проект."
+        )
+        chat_hint.setObjectName("muted")
+        chat_hint.setWordWrap(True)
+        chat_layout.addWidget(chat_hint)
 
         self.chat = QTextEdit()
+        self.chat.setObjectName("chatView")
         self.chat.setReadOnly(True)
         self.chat.setPlainText(
-            "Добро пожаловать в AutoCut AI!\n\n"
-            "Подключите API в настройках.\n\n"
-            "Доступны локальное распознавание речи и Smart Director. "
-            "Vision AI работает через вкладку Режиссёр. Отправка кадров требует подтверждения."
+            "Привет! Я помощник AutoCut AI.\n\n"
+            "Могу помочь придумать Concept, шутки, подписи и порядок "
+            "фрагментов. Подключите API во вкладке «Настройки», выберите "
+            "модель и напишите, что хотите сделать с проектом."
         )
-        chat_layout.addWidget(self.chat)
+        chat_layout.addWidget(self.chat, 1)
 
         self.prompt = QTextEdit()
+        self.prompt.setObjectName("promptEdit")
         self.prompt.setPlaceholderText(
-            "Напиши сообщение нейросети..."
+            "Например: придумай 5 коротких шуток для нарезки забавных роликов..."
         )
-        self.prompt.setMaximumHeight(120)
+        self.prompt.setMaximumHeight(112)
         chat_layout.addWidget(self.prompt)
 
+        chat_buttons = QHBoxLayout()
         self.send_btn = QPushButton("✦ Отправить")
         self.send_btn.setObjectName("primary")
         self.send_btn.clicked.connect(self.send_chat)
-        chat_layout.addWidget(self.send_btn)
-
-        clear = QPushButton("Очистить чат")
+        chat_buttons.addWidget(self.send_btn, 1)
+        clear = QPushButton("Очистить")
+        clear.setObjectName("ghost")
         clear.clicked.connect(self.clear_chat)
-        chat_layout.addWidget(clear)
+        chat_buttons.addWidget(clear)
+        chat_layout.addLayout(chat_buttons)
+        self.tabs.addTab(chat_widget, "Чат")
 
-        tabs.addTab(chat_widget, "ИИ-чат")
+        # ------------------------------- анализ и события
+        self.analysis = AnalysisPanel(self)
+        self.tabs.addTab(self.analysis, "Анализ")
+        self.events_panel = EventsPanel(self)
+        self.tabs.addTab(self.events_panel, "События")
+        self.director = DirectorPanel(self, APIWorker, normalize_url)
+        self.tabs.addTab(self.director, "Режиссёр")
+        self.render_panel = RenderPanel(self)
+        self.tabs.addTab(self.render_panel, "Монтаж")
 
+        # ------------------------------- настройки
         settings = QWidget()
         form = QVBoxLayout(settings)
+        form.setContentsMargins(10, 8, 10, 10)
+        form.setSpacing(9)
 
-        title = QLabel("Настройки API")
+        eyebrow = QLabel("ПОДКЛЮЧЕНИЕ")
+        eyebrow.setObjectName("eyebrow")
+        form.addWidget(eyebrow)
+        title = QLabel("API и модель")
         title.setObjectName("title")
         form.addWidget(title)
 
         form.addWidget(QLabel("Base URL"))
-
         self.api_url = QLineEdit("https://api.anywai.ru")
         form.addWidget(self.api_url)
 
         form.addWidget(QLabel("API-ключ"))
-
         self.api_key = QLineEdit()
         self.api_key.setEchoMode(QLineEdit.Password)
         self.api_key.setPlaceholderText("Введите API-ключ")
@@ -468,7 +463,6 @@ class AutoCut(QMainWindow):
         form.addWidget(self.refresh)
 
         form.addWidget(QLabel("Модель"))
-
         self.model = QComboBox()
         self.model.setEditable(True)
         self.model.setInsertPolicy(QComboBox.NoInsert)
@@ -484,37 +478,18 @@ class AutoCut(QMainWindow):
         form.addWidget(save)
 
         info = QLabel(
-            "Протокол: OpenAI Compatible\n\n"
-            "Запросы к моделям могут быть платными.\n"
-            "Режиссёр может отправлять текст и выбранные изображения после подтверждения."
+            "Протокол OpenAI Compatible. Запросы к моделям могут быть "
+            "платными. Режиссёр отправляет текст и выбранные изображения "
+            "только после подтверждения."
         )
-        info.setObjectName("muted")
+        info.setObjectName("infoCard")
         info.setWordWrap(True)
         form.addWidget(info)
-
         form.addStretch()
+        self.tabs.addTab(settings, "Настройки")
+        return side
 
-        self.analysis = AnalysisPanel(self)
-        tabs.addTab(self.analysis, "Анализ")
-        self.events_panel = EventsPanel(self)
-        tabs.addTab(self.events_panel, "События")
-        self.director = DirectorPanel(self, APIWorker, normalize_url)
-        tabs.addTab(self.director, "Режиссёр")
-        self.render_panel = RenderPanel(self)
-        tabs.addTab(self.render_panel, "Монтаж")
-        tabs.addTab(settings, "⚙ API")
-        tabs.tabBar().setUsesScrollButtons(True)
-
-        splitter.addWidget(tabs)
-        splitter.setSizes([220, 700, 460])
-
-        self.status = QLabel("● Готово")
-        self.status.setObjectName("muted")
-        root.addWidget(self.status)
-
-        self.load_config()
-        self.api_url.textChanged.connect(self.url_changed)
-
+    # ----------------------------------------
     def url_changed(self):
         self.api_key.clear()
         self.resolved_base = None
@@ -524,27 +499,41 @@ class AutoCut(QMainWindow):
             "Адрес изменён. Введите ключ для этого провайдера."
         )
 
+    def add_files(self, paths):
+        added = 0
+        for path in paths:
+            if not path:
+                continue
+            item_path = Path(path)
+            if not item_path.is_file():
+                continue
+            resolved = str(item_path)
+            if resolved in self.files:
+                continue
+            self.files.append(resolved)
+            item = QListWidgetItem(item_path.name)
+            item.setToolTip(resolved)
+            self.media.addItem(item)
+            added += 1
+
+        if added:
+            self.update_counter()
+            self.status.setText(f"Добавлено видео: {added}")
+            if self.files and self.media.currentRow() < 0:
+                self.media.setCurrentRow(0)
+
     def import_video(self):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Импорт видео",
             "",
-            "Видео (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts);;"
-            "Все файлы (*)",
+            "Видео (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.mpg "
+            "*.mpeg *.wmv *.flv *.ts);;Все файлы (*)",
         )
-
-        for path in paths:
-            if path not in self.files:
-                self.files.append(path)
-                self.media.addItem(Path(path).name)
-
-        self.update_counter()
-
-        if self.files and self.media.currentRow() < 0:
-            self.media.setCurrentRow(0)
+        self.add_files(paths)
 
     def update_counter(self):
-        self.counter.setText(f"Видео: {len(self.files)}")
+        self.counter.setText(str(len(self.files)))
 
     def select_video(self, row):
         if 0 <= row < len(self.files):
@@ -554,14 +543,13 @@ class AutoCut(QMainWindow):
                 self.status.setText("Файл не найден: " + path)
                 return
 
-            self.player.setSource(QUrl.fromLocalFile(path))
-            self.video_title.setText(Path(path).name)
+            self.player.set_source(path)
+            self.status.setText("Открыт: " + Path(path).name)
 
     def remove_video(self):
         row = self.media.currentRow()
 
         if 0 <= row < len(self.files):
-            self.player.stop()
             self.files.pop(row)
             self.media.takeItem(row)
             self.update_counter()
@@ -571,47 +559,31 @@ class AutoCut(QMainWindow):
                 self.media.setCurrentRow(row)
                 self.select_video(row)
             else:
-                self.player.setSource(QUrl())
-                self.video_title.setText("Предпросмотр")
+                self.player.clear()
+                self.status.setText("Медиатека пуста")
 
     def jump(self, delta):
-        position = self.player.position() + delta
-        self.player.setPosition(
-            max(0, min(position, self.player.duration()))
-        )
+        self.player.jump(delta)
 
     def update_time(self, value):
-        if not self.seek.isSliderDown():
-            self.seek.setValue(value)
-
-        def fmt(ms):
-            seconds = ms // 1000
-            return (
-                f"{seconds // 3600:02}:"
-                f"{(seconds // 60) % 60:02}:"
-                f"{seconds % 60:02}"
-            )
-
-        self.time.setText(
-            f"{fmt(value)} / {fmt(self.player.duration())}"
-        )
+        self.player._update_time(value)
 
     def playback_error(self, error, message):
-        self.status.setText(
-            "Ошибка воспроизведения: " + message
-        )
+        if error == QMediaPlayer.NoError:
+            return
+        self.status.setText("Ошибка воспроизведения: " + message)
 
+    # ----------------------------------------
     def new_project(self):
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self.player.clear()
         self.files.clear()
         self.media.clear()
-        self.video_title.setText("Предпросмотр")
         self.update_counter()
         self.clear_chat()
         self.status.setText("Создан новый проект")
 
     def save_project(self):
+        (ROOT / "projects").mkdir(parents=True, exist_ok=True)
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Сохранить проект",
@@ -624,7 +596,7 @@ class AutoCut(QMainWindow):
 
         try:
             data = {
-                "version": "0.1",
+                "version": "0.2",
                 "files": self.files,
             }
 
@@ -639,6 +611,7 @@ class AutoCut(QMainWindow):
             self.show_error(str(error))
 
     def open_project(self):
+        (ROOT / "projects").mkdir(parents=True, exist_ok=True)
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Открыть проект",
@@ -662,16 +635,7 @@ class AutoCut(QMainWindow):
                 raise ValueError("Некорректный файл проекта.")
 
             self.new_project()
-            self.files = list(files)
-
-            for item in self.files:
-                self.media.addItem(Path(item).name)
-
-            self.update_counter()
-
-            if self.files:
-                self.media.setCurrentRow(0)
-
+            self.add_files(files)
             self.status.setText("Проект загружен")
 
         except Exception as error:
@@ -728,6 +692,7 @@ class AutoCut(QMainWindow):
                 "remember": remember,
             }
 
+            CONFIG.parent.mkdir(parents=True, exist_ok=True)
             CONFIG.write_text(
                 json.dumps(config, indent=2, ensure_ascii=False),
                 encoding="utf-8",
@@ -799,6 +764,22 @@ class AutoCut(QMainWindow):
 
         self.status.setText("Список моделей обновлён")
 
+    def _chat_system_prompt(self):
+        system = load_prompt("assistant.txt", ASSISTANT_FALLBACK).strip()
+        if self.files:
+            names = "\n".join(
+                f"— {Path(item).name}" for item in self.files[:20]
+            )
+            system += (
+                f"\n\nСейчас в медиатеке проекта файлов: {len(self.files)}.\n"
+                f"{names}\n"
+                "Ты не видишь их содержимое и не можешь запускать монтаж. "
+                "Твои советы — это идеи и план, а не выполненная работа."
+            )
+        else:
+            system += "\n\nМедиатека проекта сейчас пуста."
+        return system
+
     def send_chat(self):
         message = self.prompt.toPlainText().strip()
         model = self.model.currentText().strip()
@@ -826,14 +807,7 @@ class AutoCut(QMainWindow):
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        "Ты помощник видеоредактора AutoCut AI. "
-                        "Отвечай на русском языке. "
-                        "Помогай составлять сценарии и планы монтажа. "
-                        "Сейчас у тебя нет доступа к видеофайлам "
-                        "и ты не можешь выполнять монтаж. "
-                        "Не утверждай обратного."
-                    ),
+                    "content": self._chat_system_prompt(),
                 },
                 *self.history[-12:],
                 {"role": "user", "content": message},
@@ -888,6 +862,31 @@ class AutoCut(QMainWindow):
     def show_error(self, message):
         QMessageBox.warning(self, "AutoCut AI", message)
 
+    # ----------------------------------------
+    def _video_paths_from_mime(self, mime):
+        if not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            path = url.toLocalFile()
+            if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
+                paths.append(path)
+        return paths
+
+    def dragEnterEvent(self, event):
+        if self._video_paths_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        paths = self._video_paths_from_mime(event.mimeData())
+        if paths:
+            self.add_files(paths)
+            event.acceptProposedAction()
+
     def closeEvent(self, event):
         if self.render_panel.worker is not None:
             self.show_error("Сначала завершите или остановите рендеринг.")
@@ -918,14 +917,61 @@ class AutoCut(QMainWindow):
             event.ignore()
             return
 
-        self.player.stop()
+        self.player.player.stop()
         event.accept()
 
 
+def _set_windows_app_id():
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "AutoCut.AI.Studio.0.7.0"
+        )
+    except Exception:
+        pass
+
+
+def _install_exception_hook():
+    """Показывает ошибку, даже если exe запущен без консоли."""
+    def report(kind, value, tb):
+        text = "".join(traceback.format_exception(kind, value, tb))
+        try:
+            logs = ROOT / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            (logs / "crash.log").write_text(
+                text,
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        try:
+            QMessageBox.critical(
+                None,
+                "AutoCut AI — ошибка",
+                "Приложение столкнулось с ошибкой:\n\n"
+                + text[-3500:]
+                + "\n\nПодробности сохранены в logs/crash.log",
+            )
+        except Exception:
+            pass
+        try:
+            sys.__excepthook__(kind, value, tb)
+        except Exception:
+            pass
+
+    sys.excepthook = report
+
+
 if __name__ == "__main__":
+    _set_windows_app_id()
     app = QApplication(sys.argv)
+    app.setApplicationName("AutoCut AI")
+    app.setOrganizationName("AutoCut AI")
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
+    _install_exception_hook()
 
     window = AutoCut()
     window.show()

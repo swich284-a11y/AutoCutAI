@@ -11,6 +11,7 @@ from PySide6.QtCore import (
 import requests
 
 import multireel_core as core
+from paths import resource_path
 
 
 class Interrupted(Exception):
@@ -85,11 +86,7 @@ class MultiReelWorker(QThread):
         self.device = device
         self.events_fps = events_fps
         self.humor = humor
-        self.prompt_path = (
-            Path(__file__).resolve().parent.parent
-            / "prompts"
-            / "multireel.txt"
-        )
+        self.prompt_path = resource_path("prompts", "multireel.txt")
 
     def check_cancel(self):
         if self.isInterruptionRequested():

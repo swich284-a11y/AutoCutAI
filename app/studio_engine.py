@@ -9,7 +9,7 @@ import subprocess
 import sys
 import datetime
 
-VERSION = "0.5.0"
+VERSION = "0.7.0"
 ROOT = Path(__file__).resolve().parent
 
 DIRECTOR_PROMPT = "\n".join([

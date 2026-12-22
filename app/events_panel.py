@@ -261,7 +261,7 @@ from PySide6.QtWidgets import (
 )
 
 
-ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT
 
 CACHE = ROOT / "cache" / "events"
 
@@ -926,15 +926,15 @@ class EventsPanel(QWidget):
 
         self.progress.setStyleSheet(
             "QProgressBar {"
-            "background: #242431;"
-            "border: 1px solid #393948;"
+            "background: #182035;"
+            "border: 1px solid #2B3857;"
             "border-radius: 6px;"
             "min-height: 18px;"
             "text-align: center;"
             "color: white;"
             "}"
             "QProgressBar::chunk {"
-            "background: #7953ED;"
+            "background: #8B5CF6;"
             "border-radius: 5px;"
             "}"
         )
@@ -957,10 +957,10 @@ class EventsPanel(QWidget):
         self.statistics.setWordWrap(True)
 
         self.statistics.setStyleSheet(
-            "background: #1B1B24;"
+            "background: #151C2B;"
             "border-radius: 8px;"
             "padding: 10px;"
-            "color: #D5C9FF;"
+            "color: #C4B5FD;"
         )
 
         layout.addWidget(self.statistics)
@@ -1276,6 +1276,7 @@ class EventsPanel(QWidget):
         name = Path(
             self.result["source"]
         ).stem
+        (ROOT / "exports" / "events").mkdir(parents=True, exist_ok=True)
 
         path, _ = QFileDialog.getSaveFileName(
             self,
