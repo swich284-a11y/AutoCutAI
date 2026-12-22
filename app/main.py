@@ -964,6 +964,55 @@ def _install_exception_hook():
     sys.excepthook = report
 
 
+def _schedule_smoke_test(app, window):
+    from PySide6.QtCore import QTimer
+
+    def finish():
+        logs = ROOT / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        try:
+            import av  # noqa: F401
+            import ctranslate2  # noqa: F401
+            import faster_whisper  # noqa: F401
+            import imageio_ffmpeg
+
+            ffmpeg = Path(imageio_ffmpeg.get_ffmpeg_exe())
+            if not ffmpeg.is_file():
+                raise RuntimeError(f"ffmpeg не найден: {ffmpeg}")
+            if not hasattr(window.player, "play_clip"):
+                raise RuntimeError("PlayerPanel.play_clip отсутствует")
+            if window.tabs.count() != 6:
+                raise RuntimeError(
+                    f"Ожидалось 6 вкладок, получено {window.tabs.count()}"
+                )
+            for name in (
+                "director.txt",
+                "humor_hybrid.txt",
+                "multireel.txt",
+                "assistant.txt",
+            ):
+                if len(load_prompt(name)) < 1000:
+                    raise RuntimeError(f"Промпт не загружен: {name}")
+            icon = resource_path("assets", "icon.png")
+            if not icon.is_file():
+                raise RuntimeError("Иконка не найдена в сборке")
+            (logs / "smoke-ok.txt").write_text(
+                f"AutoCut AI {APP_VERSION} smoke OK\n"
+                f"ffmpeg: {ffmpeg}\n"
+                f"tabs: {window.tabs.count()}\n",
+                encoding="utf-8",
+            )
+            app.exit(0)
+        except Exception:
+            (logs / "smoke-error.txt").write_text(
+                traceback.format_exc(),
+                encoding="utf-8",
+            )
+            app.exit(1)
+
+    QTimer.singleShot(200, finish)
+
+
 if __name__ == "__main__":
     _set_windows_app_id()
     app = QApplication(sys.argv)
@@ -972,8 +1021,22 @@ if __name__ == "__main__":
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     _install_exception_hook()
+    smoke_test = "--smoke-test" in sys.argv
 
-    window = AutoCut()
+    try:
+        window = AutoCut()
+    except Exception:
+        if smoke_test:
+            logs = ROOT / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            (logs / "smoke-error.txt").write_text(
+                traceback.format_exc(),
+                encoding="utf-8",
+            )
+            sys.exit(1)
+        raise
     window.show()
+    if smoke_test:
+        _schedule_smoke_test(app, window)
 
     sys.exit(app.exec())

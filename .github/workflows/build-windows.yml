@@ -37,6 +37,22 @@ jobs:
       - name: Build AutoCutAI.exe
         run: pyinstaller --noconfirm --clean AutoCutAI.spec
 
+      - name: Smoke test EXE
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $process = Start-Process -FilePath ".\dist\AutoCutAI.exe" -ArgumentList "--smoke-test" -PassThru -Wait
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path ".\dist\logs\smoke-error.txt") {
+              Get-Content ".\dist\logs\smoke-error.txt"
+            }
+            throw "Smoke test failed with exit code $($process.ExitCode)"
+          }
+          if (-not (Test-Path ".\dist\logs\smoke-ok.txt")) {
+            throw "Smoke test did not produce smoke-ok.txt"
+          }
+          Get-Content ".\dist\logs\smoke-ok.txt"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

@@ -279,12 +279,13 @@ QTabWidget::tab-bar {
     left: 0px;
 }
 QTabBar::tab {
-    padding: 10px 14px;
-    margin: 2px;
+    padding: 8px 9px;
+    margin: 1px;
     background: transparent;
     color: #8D99B8;
     border-radius: 9px;
     font-weight: 600;
+    font-size: 12px;
 }
 QTabBar::tab:hover {
     background: #182136;
