@@ -11,6 +11,8 @@ from PySide6.QtCore import (
 import requests
 
 import multireel_core as core
+from json_tools import extract_json
+from net_client import RequestCancelled, chat_completion
 from paths import resource_path
 
 
@@ -27,10 +29,8 @@ def strip_fences(text):
 
 
 def decode_order(text, count):
-    data = json.loads(strip_fences(text))
-    if not isinstance(data, dict):
-        raise ValueError("Ожидался объект JSON.")
-    raw = data.get("order")
+    data = extract_json(text)
+    raw = data.get("order") if isinstance(data, dict) else data
     if not isinstance(raw, list):
         raise ValueError("В ответе нет списка order.")
     indices = []
@@ -106,8 +106,15 @@ class MultiReelWorker(QThread):
             lambda message: self.status.emit(f"{label}: {message}"),
             Qt.DirectConnection,
         )
-        worker.run()
+        worker.start()
+        while worker.isRunning():
+            if self.isInterruptionRequested():
+                worker.requestInterruption()
+                worker.wait()
+                raise Interrupted()
+            worker.wait(50)
         self.check_cancel()
+        worker.wait()
         if holder.get("error"):
             raise RuntimeError(str(holder["error"]))
         if "result" not in holder:
@@ -115,24 +122,19 @@ class MultiReelWorker(QThread):
         return holder["result"]
 
     def chat(self, messages):
-        url = self.base.rstrip("/") + "/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-        }
-        if self.key:
-            headers["Authorization"] = "Bearer " + self.key
         for attempt in range(2):
             try:
-                response = requests.post(
-                    url,
-                    headers=headers,
-                    json={
+                return chat_completion(
+                    self.base,
+                    self.key,
+                    {
                         "model": self.model,
                         "messages": messages,
                     },
-                    timeout=(15, 300),
+                    cancel=self.isInterruptionRequested,
                 )
-                break
+            except RequestCancelled:
+                raise Interrupted()
             except requests.ConnectionError as error:
                 if attempt == 0:
                     time.sleep(2)
@@ -147,42 +149,7 @@ class MultiReelWorker(QThread):
                 ) from error
             except requests.RequestException as error:
                 raise RuntimeError(str(error)) from error
-        status = response.status_code
-        if status != 200:
-            detail = response.text[:1600]
-            if status == 401:
-                message = "Неверный API-ключ."
-            elif status == 402:
-                message = "Недостаточно средств на API-счёте."
-            elif status == 403:
-                message = "Доступ к API запрещён."
-            elif status == 404:
-                message = "Модель или адрес API не найдены."
-            elif status == 429:
-                message = "Слишком много запросов к API."
-            elif status >= 500:
-                message = "Ошибка на стороне API."
-            else:
-                message = "API вернул ошибку."
-            raise RuntimeError(
-                f"{message}\nHTTP {status}\n{detail}"
-            )
-        try:
-            data = response.json()
-            content = data["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError) as error:
-            raise RuntimeError(
-                "API вернул неожиданный формат ответа."
-            ) from error
-        if isinstance(content, list):
-            parts = []
-            for part in content:
-                if isinstance(part, dict):
-                    parts.append(str(part.get("text", "")))
-                else:
-                    parts.append(str(part))
-            content = "".join(parts)
-        return str(content)
+        raise Interrupted()
 
     def make_sources_user(self, label, body):
         minutes = self.minutes
@@ -365,13 +332,19 @@ class MultiReelWorker(QThread):
                             ),
                             max_groups=80,
                         )
-                    except ValueError:
+                    except ValueError as first_error:
+                        self.check_cancel()
+                        detail = str(first_error).strip()
+                        if len(detail) > 1200:
+                            detail = detail[:1200] + "…"
                         answer = self.chat(messages + [
                             {"role": "assistant", "content": answer},
                             {
                                 "role": "user",
                                 "content": (
-                                    "Ответ не прошёл проверку JSON. "
+                                    "Ответ не прошёл проверку JSON: "
+                                    + detail
+                                    + "\n"
                                     "Верни только корректный JSON по "
                                     "схеме, без Markdown и пояснений."
                                 ),
@@ -445,7 +418,25 @@ class MultiReelWorker(QThread):
             selected = []
             try:
                 order_answer = self.chat(messages2)
-                indices = decode_order(order_answer, len(groups))
+                try:
+                    indices = decode_order(order_answer, len(groups))
+                except ValueError as first_error:
+                    self.check_cancel()
+                    detail = str(first_error).strip()
+                    if len(detail) > 1200:
+                        detail = detail[:1200] + "…"
+                    order_answer = self.chat(messages2 + [
+                        {"role": "assistant", "content": order_answer},
+                        {
+                            "role": "user",
+                            "content": (
+                                "Ответ не прошёл проверку: " + detail + "\n"
+                                "Верни только JSON вида "
+                                '{"order":["001","002"]}, без пояснений.'
+                            ),
+                        },
+                    ])
+                    indices = decode_order(order_answer, len(groups))
                 selected = core.select_ordered(
                     groups,
                     indices,

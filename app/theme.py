@@ -1,5 +1,7 @@
 """Единая тёмная тема AutoCut AI."""
 
+from paths import resource_path
+
 BG = "#080B12"
 PANEL = "#111622"
 PANEL_2 = "#151C2B"
@@ -205,6 +207,16 @@ QPushButton#ghost {
     border: 1px solid #2B3754;
     color: #C8D2EA;
 }
+QPushButton#danger {
+    background-color: #3A1826;
+    border: 1px solid #7F2942;
+    color: #FFD5DE;
+    font-weight: 700;
+}
+QPushButton#danger:hover {
+    background-color: #512035;
+    border-color: #B43A5B;
+}
 QPushButton#iconButton {
     background-color: #182135;
     border: 1px solid #2A3753;
@@ -348,6 +360,7 @@ QCheckBox::indicator {
 QCheckBox::indicator:checked {
     background-color: #8B5CF6;
     border: 1px solid #C4B5FD;
+    image: url("__CHECK_ICON__");
 }
 QCheckBox::indicator:disabled {
     background-color: #121725;
@@ -426,3 +439,8 @@ QMenu::item:selected {
     background-color: #2C2458;
 }
 """
+
+STYLE = STYLE.replace(
+    "__CHECK_ICON__",
+    resource_path("assets", "check.png").as_posix(),
+)

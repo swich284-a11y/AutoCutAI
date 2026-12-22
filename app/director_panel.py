@@ -463,7 +463,10 @@ class PreviewDialog(QDialog):
             "При включенном Vision AI также отправляются "
             "подтвержденные изображения. "
             "Полный видеофайл и аудио не отправляются.\n"
-            "Провайдер может списать средства за запрос."
+            "Провайдер может списать средства за запрос.\n"
+            "Если ответ не пройдёт проверку JSON, приложение может "
+            "автоматически отправить один запрос на исправление — "
+            "это ещё один оплачиваемый запрос."
         )
 
         info.setTextFormat(Qt.PlainText)
@@ -507,6 +510,7 @@ class PreviewDialog(QDialog):
 # ============================================
 
 import studio_engine as studio
+from director_worker import DirectorWorker
 from multireel import MultiReelWorker
 
 class DirectorPanel(QWidget):
@@ -651,6 +655,12 @@ class DirectorPanel(QWidget):
         )
 
         layout.addWidget(self.generate)
+        self.cancel_button = QPushButton("■ Остановить")
+        self.cancel_button.setObjectName("danger")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_work)
+        self.cancel_button.hide()
+        layout.addWidget(self.cancel_button)
 
         # Прогресс
 
@@ -1041,6 +1051,8 @@ class DirectorPanel(QWidget):
 
         self.generate.setEnabled(False)
         self.save_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
 
         self.progress.show()
 
@@ -1053,19 +1065,31 @@ class DirectorPanel(QWidget):
             "AI Director составляет план монтажа..."
         )
 
-        self.worker = self.worker_class(
+        self.worker = DirectorWorker(
             base,
             key,
-            "chat",
-            payload,
+            model,
+            system_text,
+            request_content,
+            duration,
+            self.last_limit,
+            self.last_humor,
         )
 
-        self.worker.done.connect(
-            self.completed
+        self.worker.status.connect(
+            self.status.setText
+        )
+
+        self.worker.completed.connect(
+            self.director_completed
         )
 
         self.worker.failed.connect(
             self.failed
+        )
+
+        self.worker.cancelled.connect(
+            self.single_cancelled
         )
 
         self.worker.finished.connect(
@@ -1154,7 +1178,7 @@ class DirectorPanel(QWidget):
             for index, path in enumerate(paths)
         ]
         summary = (
-            "МУЛЬТИ-РОЛИК AutoCut AI v0.7.0\n\n"
+            "МУЛЬТИ-РОЛИК AutoCut AI v0.8.0\n\n"
             f"Файлов: {len(paths)}\n"
             f"Стиль: {style_name}\n"
             + (
@@ -1197,6 +1221,8 @@ class DirectorPanel(QWidget):
         self.output.clear()
         self.generate.setEnabled(False)
         self.save_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.show()
@@ -1264,6 +1290,36 @@ class DirectorPanel(QWidget):
 
     def multi_cancelled(self):
         self.status.setText("Мульти-ролик остановлен")
+
+    def single_cancelled(self):
+        self.status.setText("Создание плана остановлено")
+
+    def cancel_work(self):
+        if self.worker is None:
+            return
+        self.cancel_button.setEnabled(False)
+        self.status.setText("Останавливаю...")
+        self.worker.requestInterruption()
+
+    def director_completed(self, result):
+        if not isinstance(result, dict):
+            self.error("Получен неизвестный формат результата.")
+            return
+        plan = str(result.get("plan", "")).strip()
+        if not plan:
+            self.error("Режиссёр вернул пустой план.")
+            return
+        self.last_result = plan
+        self.output.setPlainText(plan)
+        self.save_button.setEnabled(True)
+        self.status.setText(
+            f"✓ Выбрано групп: {result.get('selected', 0)} "
+            f"из {result.get('found', 0)}\n"
+            f"Длительность: {studio.stamp(result.get('total', 0))}"
+        )
+        self.editor.status.setText(
+            "Smart Director: монтажный план готов"
+        )
 
     # ----------------------------------------
 
@@ -1334,6 +1390,8 @@ class DirectorPanel(QWidget):
 
     def finished(self):
         self.progress.hide()
+        self.cancel_button.hide()
+        self.cancel_button.setEnabled(False)
 
         self.generate.setEnabled(True)
 
@@ -1373,7 +1431,7 @@ class DirectorPanel(QWidget):
         try:
             content = (
                 "AutoCut AI — AI Director\n"
-                "Версия: 0.6.0\n"
+                "Версия: 0.8.0\n"
                 f"Модель: {self.last_model}\n"
                 f"Исходников: {len(self.last_sources) or 1}\n"
                 f"Первый исходник: {Path(self.last_source).name}\n"

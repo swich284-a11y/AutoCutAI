@@ -9,7 +9,9 @@ import subprocess
 import sys
 import datetime
 
-VERSION = "0.7.0"
+from json_tools import extract_json
+
+VERSION = "0.8.0"
 ROOT = Path(__file__).resolve().parent
 
 DIRECTOR_PROMPT = "\n".join([
@@ -207,25 +209,79 @@ def stamp(value):
     return f"{n//3600:02}:{n//60%60:02}:{n%60:02}"
 
 
-def decode_groups(text, source_duration):
-    text = text.strip()
-
-    if text.startswith("```"):
-        text = re.sub(
-            r"^```(?:json)?\s*",
-            "",
+def _seconds(value):
+    if isinstance(value, bool):
+        raise ValueError("Некорректный таймкод.")
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str) and value.strip():
+        text = value.strip().replace(",", ".")
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            number = float(text)
+        elif re.fullmatch(
+            r"\d{1,3}(?::\d{1,2}){1,2}(?:\.\d+)?",
             text,
-            flags=re.I,
-        )
-        text = re.sub(r"\s*```$", "", text)
+        ):
+            parts = text.split(":")
+            if len(parts) == 2:
+                number = int(parts[0]) * 60 + float(parts[1])
+            else:
+                number = (
+                    int(parts[0]) * 3600
+                    + int(parts[1]) * 60
+                    + float(parts[2])
+                )
+        else:
+            raise ValueError("Некорректный таймкод: " + value)
+    else:
+        raise ValueError("Некорректный таймкод.")
+    if not math.isfinite(number):
+        raise ValueError("Некорректный таймкод.")
+    return number
 
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            "Модель вернула некорректный JSON.\n"
-            "Попробуйте повторить запрос или выбрать другую модель."
-        ) from error
+
+def _score(value):
+    if isinstance(value, bool):
+        raise ValueError("Неверная оценка эпизода.")
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        match = re.fullmatch(
+            r"\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*10)?\s*",
+            value,
+        )
+        if not match:
+            raise ValueError("Неверная оценка эпизода.")
+        number = float(match.group(1).replace(",", "."))
+    else:
+        raise ValueError("Неверная оценка эпизода.")
+    score = int(round(number))
+    if not 1 <= score <= 10:
+        raise ValueError("Неверная оценка эпизода.")
+    return score
+
+
+def _effect(value):
+    effect = str(value or "none").strip().lower()
+    if effect in ("zoom", "приближение", "zoom-in", "zoom_in"):
+        return "zoom"
+    if effect in ("bw", "black and white", "black&white", "чб", "mono"):
+        return "bw"
+    return "none"
+
+
+def _flag(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "да")
+    return False
+
+
+def decode_groups(text, source_duration):
+    data = extract_json(text)
 
     if not isinstance(data, dict):
         raise ValueError("Ожидался объект JSON.")
@@ -241,11 +297,8 @@ def decode_groups(text, source_duration):
         if not isinstance(group, dict):
             raise ValueError("Ошибка структуры группы.")
 
-        score = group.get("score")
+        score = _score(group.get("score"))
         clips = group.get("clips")
-
-        if type(score) is not int or not 1 <= score <= 10:
-            raise ValueError("Неверная оценка эпизода.")
 
         if not isinstance(clips, list) or not 1 <= len(clips) <= 8:
             raise ValueError("Ошибка списка фрагментов.")
@@ -261,6 +314,11 @@ def decode_groups(text, source_duration):
             "",
             title,
         )
+        reason = re.sub(
+            r"[\[\]\r\n#*_`]",
+            "",
+            str(group.get("reason") or ""),
+        )[:300]
 
         selected = []
         covered = []
@@ -271,15 +329,10 @@ def decode_groups(text, source_duration):
             if not isinstance(clip, dict):
                 raise ValueError("Некорректный фрагмент.")
 
-            a = clip.get("start")
-            b = clip.get("end")
-            effect = clip.get("effect", "none")
-            replay = clip.get("replay", False)
-
-            if type(a) is not int or type(b) is not int:
-                raise ValueError(
-                    "Таймкоды должны быть целыми секундами."
-                )
+            a = int(round(_seconds(clip.get("start"))))
+            b = int(round(_seconds(clip.get("end"))))
+            effect = _effect(clip.get("effect", "none"))
+            replay = _flag(clip.get("replay", False))
 
             if a < 0 or b <= a:
                 raise ValueError("Некорректные границы фрагмента.")
@@ -289,12 +342,6 @@ def decode_groups(text, source_duration):
                     "ИИ указал фрагмент за пределами исходника: "
                     + stamp(b)
                 )
-
-            if effect not in ("none", "zoom", "bw"):
-                raise ValueError("Неизвестный эффект.")
-
-            if type(replay) is not bool:
-                raise ValueError("Некорректный параметр повтора.")
 
             if replay:
                 valid = (
@@ -333,6 +380,7 @@ def decode_groups(text, source_duration):
         if selected:
             result.append({
                 "title": title,
+                "reason": reason,
                 "score": score,
                 "clips": selected,
                 "duration": sum(
@@ -476,6 +524,8 @@ def build_plan(groups, limit):
                 f"[{stamp(a)}-{stamp(b)}]",
                 f"Оценка режиссёра: {group['score']}/10",
             ])
+            if group.get("reason"):
+                output.append(f"Причина: {group['reason']}")
 
     output.extend([
         "",

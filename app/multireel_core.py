@@ -3,8 +3,9 @@ import json
 import math
 import re
 
+from json_tools import extract_json
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 TIME = r"\d{1,3}:[0-5]\d:[0-5]\d(?:[.,]\d{1,3})?"
 RANGE_RE = re.compile(
@@ -228,9 +229,21 @@ def build_material_chunks(entries, budget=110000):
 
 
 def _score(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool):
         return None
-    return max(1, min(10, int(round(value))))
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        match = re.fullmatch(
+            r"\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*10)?\s*",
+            value,
+        )
+        if not match:
+            return None
+        number = float(match.group(1).replace(",", "."))
+    else:
+        return None
+    return max(1, min(10, int(round(number))))
 
 
 def _number(value):
@@ -248,17 +261,7 @@ def _number(value):
 
 def decode_groups(text, sources, default_source=None, max_groups=160):
     durations = duration_map(sources)
-    text = str(text).strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
-        text = re.sub(r"\s*```$", "", text)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            "Модель вернула некорректный JSON.\n"
-            "Попробуйте повторить запрос или выбрать другую модель."
-        ) from error
+    data = extract_json(text)
     if not isinstance(data, dict):
         raise ValueError("Ожидался объект JSON.")
     raw_groups = data.get("groups")

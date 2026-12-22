@@ -35,12 +35,13 @@ from PySide6.QtWidgets import (
 from analysis_panel import AnalysisPanel
 from director_panel import DirectorPanel
 from events_panel import EventsPanel
+from net_client import RequestCancelled, chat_completion, list_models
 from paths import ROOT, resource_path
 from player_widget import PlayerPanel
 from render_panel import RenderPanel
 from theme import STYLE
 
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
 CONFIG = ROOT / "config" / "settings.json"
 VIDEO_EXTENSIONS = {
     ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mts",
@@ -89,6 +90,7 @@ def load_prompt(name, fallback=""):
 class APIWorker(QThread):
     done = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(self, base, key, task, payload=None):
         super().__init__()
@@ -99,84 +101,27 @@ class APIWorker(QThread):
 
     def run(self):
         try:
-            headers = {"Accept": "application/json"}
-
-            if self.key:
-                headers["Authorization"] = "Bearer " + self.key
-
             if self.task == "models":
-                candidates = [self.base]
-
-                if not self.base.endswith("/v1"):
-                    candidates.insert(0, self.base + "/v1")
-
-                for i, base in enumerate(candidates):
-                    response = requests.get(
-                        base + "/models",
-                        headers=headers,
-                        timeout=(10, 30),
-                        allow_redirects=False,
-                    )
-
-                    if (
-                        response.status_code == 404
-                        and i + 1 < len(candidates)
-                    ):
-                        continue
-
-                    self.validate(response)
-                    result = response.json()
-
-                    if not isinstance(result, dict):
-                        raise ValueError(
-                            "Неизвестный формат списка моделей."
-                        )
-
-                    models = sorted({
-                        item["id"]
-                        for item in result.get("data", [])
-                        if isinstance(item, dict)
-                        and isinstance(item.get("id"), str)
-                    })
-
-                    if not models:
-                        raise ValueError(
-                            "API не вернул список моделей. "
-                            "Попробуйте указать модель вручную."
-                        )
-
-                    self.done.emit({
-                        "base": base,
-                        "models": models,
-                    })
-                    return
+                result = list_models(
+                    self.base,
+                    self.key,
+                    cancel=self.isInterruptionRequested,
+                )
+                self.done.emit(result)
 
             elif self.task == "chat":
-                response = requests.post(
-                    self.base + "/chat/completions",
-                    headers=headers,
-                    json=self.payload,
-                    timeout=(15, 300),
-                    allow_redirects=False,
+                text = chat_completion(
+                    self.base,
+                    self.key,
+                    self.payload,
+                    cancel=self.isInterruptionRequested,
                 )
-
-                self.validate(response)
-                data = response.json()
-
-                try:
-                    text = data["choices"][0]["message"]["content"]
-                except (KeyError, IndexError, TypeError):
-                    raise ValueError(
-                        "Неизвестный формат ответа модели."
-                    )
-
-                if not isinstance(text, str):
-                    raise ValueError(
-                        "Модель не вернула текстовое сообщение."
-                    )
-
                 self.done.emit(text)
+            else:
+                raise ValueError("Неизвестная задача API.")
 
+        except RequestCancelled:
+            self.cancelled.emit()
         except requests.exceptions.Timeout:
             self.failed.emit("Превышено время ожидания API.")
         except requests.exceptions.ConnectionError:
@@ -219,6 +164,7 @@ class AutoCut(QMainWindow):
         self.worker = None
         self.resolved_base = None
         self.pending_message = ""
+        self.pending_is_chat = False
         self.key_base = None
 
         content = QFrame()
@@ -412,6 +358,11 @@ class AutoCut(QMainWindow):
         self.send_btn.setObjectName("primary")
         self.send_btn.clicked.connect(self.send_chat)
         chat_buttons.addWidget(self.send_btn, 1)
+        self.stop_btn = QPushButton("■ Остановить")
+        self.stop_btn.setObjectName("danger")
+        self.stop_btn.clicked.connect(self.cancel_job)
+        self.stop_btn.hide()
+        chat_buttons.addWidget(self.stop_btn)
         clear = QPushButton("Очистить")
         clear.setObjectName("ghost")
         clear.clicked.connect(self.clear_chat)
@@ -709,6 +660,8 @@ class AutoCut(QMainWindow):
         self.api_url.setEnabled(not state)
         self.api_key.setEnabled(not state)
         self.model.setEnabled(not state)
+        self.stop_btn.setVisible(state)
+        self.stop_btn.setEnabled(state)
 
     def run_job(self, worker, callback):
         if self.worker is not None:
@@ -718,6 +671,7 @@ class AutoCut(QMainWindow):
         self.set_busy(True)
         self.worker.done.connect(callback)
         self.worker.failed.connect(self.api_error)
+        self.worker.cancelled.connect(self.job_cancelled)
         self.worker.finished.connect(self.finish_job)
         self.worker.start()
 
@@ -727,6 +681,21 @@ class AutoCut(QMainWindow):
 
         self.worker = None
         self.set_busy(False)
+
+    def cancel_job(self):
+        if self.worker is None:
+            return
+        self.stop_btn.setEnabled(False)
+        self.status.setText("Останавливаю запрос к API...")
+        self.worker.requestInterruption()
+
+    def job_cancelled(self):
+        self.status.setText("Запрос к API остановлен")
+        if self.pending_is_chat and self.pending_message:
+            if not self.prompt.toPlainText().strip():
+                self.prompt.setPlainText(self.pending_message)
+            self.pending_message = ""
+            self.pending_is_chat = False
 
     def get_models(self):
         try:
@@ -815,6 +784,7 @@ class AutoCut(QMainWindow):
         }
 
         self.pending_message = message
+        self.pending_is_chat = True
         self.append_chat("Вы", message)
         self.prompt.clear()
         self.status.setText("Нейросеть формирует ответ...")
@@ -842,6 +812,8 @@ class AutoCut(QMainWindow):
 
         self.append_chat("AutoCut AI", answer)
         self.status.setText("Ответ получен")
+        self.pending_message = ""
+        self.pending_is_chat = False
 
     def append_chat(self, author, text):
         cursor = self.chat.textCursor()
@@ -857,6 +829,11 @@ class AutoCut(QMainWindow):
     def api_error(self, message):
         self.api_status.setText(message)
         self.status.setText("Ошибка API")
+        if self.pending_is_chat and self.pending_message:
+            if not self.prompt.toPlainText().strip():
+                self.prompt.setPlainText(self.pending_message)
+            self.pending_message = ""
+            self.pending_is_chat = False
         self.show_error(message)
 
     def show_error(self, message):
@@ -894,7 +871,10 @@ class AutoCut(QMainWindow):
             return
 
         if self.director.worker is not None:
-            self.show_error("Дождитесь завершения работы режиссёра.")
+            self.show_error(
+                "Режиссёр ещё работает. Нажмите «Остановить» "
+                "во вкладке «Режиссёр» и закройте окно."
+            )
             event.ignore()
             return
 
@@ -912,7 +892,8 @@ class AutoCut(QMainWindow):
 
         if self.worker is not None:
             self.show_error(
-                "Дождитесь завершения текущего запроса к API."
+                "Идёт запрос к API. Нажмите «Остановить» в чате "
+                "и закройте окно."
             )
             event.ignore()
             return
@@ -927,7 +908,7 @@ def _set_windows_app_id():
     try:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "AutoCut.AI.Studio.0.7.0"
+            "AutoCut.AI.Studio.0.8.0"
         )
     except Exception:
         pass
@@ -981,10 +962,16 @@ def _schedule_smoke_test(app, window):
                 raise RuntimeError(f"ffmpeg не найден: {ffmpeg}")
             if not hasattr(window.player, "play_clip"):
                 raise RuntimeError("PlayerPanel.play_clip отсутствует")
+            if not hasattr(window.director, "cancel_button"):
+                raise RuntimeError("Кнопка отмены режиссёра отсутствует")
+            if not hasattr(window, "stop_btn"):
+                raise RuntimeError("Кнопка остановки API отсутствует")
             if window.tabs.count() != 6:
                 raise RuntimeError(
                     f"Ожидалось 6 вкладок, получено {window.tabs.count()}"
                 )
+            if "__CHECK_ICON__" in STYLE:
+                raise RuntimeError("Путь к галочке чекбокса не подставлен")
             for name in (
                 "director.txt",
                 "humor_hybrid.txt",
@@ -996,6 +983,9 @@ def _schedule_smoke_test(app, window):
             icon = resource_path("assets", "icon.png")
             if not icon.is_file():
                 raise RuntimeError("Иконка не найдена в сборке")
+            check = resource_path("assets", "check.png")
+            if not check.is_file():
+                raise RuntimeError("Галочка чекбокса не найдена в сборке")
             (logs / "smoke-ok.txt").write_text(
                 f"AutoCut AI {APP_VERSION} smoke OK\n"
                 f"ffmpeg: {ffmpeg}\n"
