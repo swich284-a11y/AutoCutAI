@@ -285,15 +285,17 @@ def timestamp(seconds):
     )
 
 
-def cache_file(path, fps):
+def cache_file(path, fps, use_laughter=True, laughter_sensitivity=55):
     file = Path(path)
     stat = file.stat()
 
     value = (
-        f"events-v2|{file.resolve()}|"
+        f"events-v4|{file.resolve()}|"
         f"{stat.st_size}|"
         f"{stat.st_mtime_ns}|"
-        f"{fps}"
+        f"{fps}|laugher:"
+        f"{int(bool(use_laughter))}:"
+        f"{int(laughter_sensitivity)}"
     )
 
     key = hashlib.sha256(
@@ -317,12 +319,22 @@ class EventWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, path, fps, duration):
+    def __init__(
+        self,
+        path,
+        fps,
+        duration,
+        use_laughter=True,
+        laughter_sensitivity=55,
+    ):
         super().__init__()
 
         self.path = path
         self.fps = fps
         self.duration = duration
+        self.use_laughter = use_laughter
+        self.laughter_sensitivity = int(laughter_sensitivity)
+        self.laughter_warning = ""
 
     def check_cancel(self):
         if self.isInterruptionRequested():
@@ -535,6 +547,7 @@ class EventWorker(QThread):
         ]
 
         levels = []
+        audio_samples = []
 
         position = 0.0
 
@@ -550,6 +563,7 @@ class EventWorker(QThread):
             ).astype(np.float32)
 
             samples /= 32768.0
+            audio_samples.append(samples)
 
             rms = float(
                 np.sqrt(
@@ -593,6 +607,28 @@ class EventWorker(QThread):
 
         if not levels:
             return events
+
+        if self.use_laughter and audio_samples:
+            try:
+                import laughter
+
+                if not laughter.available():
+                    raise RuntimeError(
+                        "onnxruntime или модель YAMNet не найдены."
+                    )
+
+                self.status.emit("Поиск смеха (YAMNet)...")
+                self.progress.emit(96)
+
+                audio = np.concatenate(audio_samples)
+                events.extend(
+                    laughter.detect_laughter(
+                        audio,
+                        sensitivity=self.laughter_sensitivity,
+                    )
+                )
+            except Exception as error:
+                self.laughter_warning = str(error)
 
         active_levels = [
             item["db"]
@@ -732,6 +768,8 @@ class EventWorker(QThread):
             cache = cache_file(
                 self.path,
                 self.fps,
+                self.use_laughter,
+                self.laughter_sensitivity,
             )
 
             if cache.exists():
@@ -800,17 +838,20 @@ class EventWorker(QThread):
             )
 
             result = {
-                "version": "0.2.2",
+                "version": "0.3.0",
                 "source": self.path,
                 "duration": duration,
                 "analysis_fps": self.fps,
                 "audio_warning": audio_warning,
+                "laughter_warning": self.laughter_warning,
+                "use_laughter": bool(self.use_laughter),
+                "laughter_sensitivity": self.laughter_sensitivity,
                 "events": events,
             }
 
             self.check_cancel()
 
-            if not audio_warning:
+            if not audio_warning and not self.laughter_warning:
                 temporary = cache.with_suffix(
                     ".tmp"
                 )
@@ -990,6 +1031,10 @@ class EventsPanel(QWidget):
         )
 
         self.filter.addItem(
+            "😂 Смех (YAMNet)", "laughter"
+        )
+
+        self.filter.addItem(
             "🔇 Тишина", "silence"
         )
 
@@ -1072,6 +1117,12 @@ class EventsPanel(QWidget):
             path,
             self.mode.currentData(),
             duration,
+            use_laughter=getattr(
+                self.editor, "laughter_enabled", True
+            ),
+            laughter_sensitivity=getattr(
+                self.editor, "laughter_sensitivity", 55
+            ),
         )
 
         self.worker.progress.connect(
@@ -1132,6 +1183,7 @@ class EventsPanel(QWidget):
             f"🎬 Смен сцен: {count('scene')}\n"
             f"🏃 Движений: {count('motion')}\n"
             f"🔊 Громких звуков: {count('loud')}\n"
+            f"😂 Смеха: {count('laughter')}\n"
             f"🔇 Длинных пауз: {count('silence')}"
         )
 
@@ -1156,6 +1208,15 @@ class EventsPanel(QWidget):
                 + data["audio_warning"],
             )
 
+        if data.get("laughter_warning"):
+            QMessageBox.warning(
+                self,
+                "Поиск смеха",
+                "Видео обработано, но детектор смеха "
+                "не сработал.\n\n"
+                + data["laughter_warning"],
+            )
+
     # -------------------------------------------------
 
     def show_results(self, *args):
@@ -1172,6 +1233,7 @@ class EventsPanel(QWidget):
             "loud": "🔊 Громкий звук",
             "silence": "🔇 Тишина",
             "highlight": "⚡ Активное событие",
+            "laughter": "😂 Смех",
         }
 
         for event in self.result["events"]:
@@ -1194,6 +1256,13 @@ class EventsPanel(QWidget):
             if kind == "loud":
                 text += (
                     f' ({event["db"]:.1f} дБ)'
+                )
+
+            if kind == "laughter":
+                score = float(event.get("score", 0))
+                text += (
+                    f' — {event["duration"]:.1f} сек.'
+                    f' (уверенность {score:.2f})'
                 )
 
             item = QListWidgetItem(text)

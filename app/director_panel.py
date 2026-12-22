@@ -255,6 +255,16 @@ STYLES = {
         "звуки за доказательство интересного события."
     ),
 
+    "🎒 Влоги и поездки": (
+        "Тёплый красивый ролик-влог из путешествия или семейных "
+        "поездок. Отбирай спокойные, живые и добрые сцены, "
+        "сохраняй начало и завершение моментов, не выдумывай "
+        "события и не делай резких комедийных склеек. "
+        "К каждой сцене придумай короткий заголовок-подпись "
+        "по смыслу: место, событие или настроение. "
+        "Избегай повторяющихся и пустых кадров."
+    ),
+
     "❤️ Семейный": (
         "Создай добрый семейный видеоролик. "
         "Сохраняй естественное течение событий, "
@@ -348,6 +358,7 @@ def prepare_events(data):
                 "scene": 0,
                 "loud": [],
                 "highlight": [],
+                "laughter": [],
                 "silence": [],
             }
 
@@ -367,6 +378,12 @@ def prepare_events(data):
         elif kind == "highlight":
             bucket["highlight"].append(
                 timestamp(time)
+            )
+
+        elif kind == "laughter":
+            bucket["laughter"].append(
+                f"{timestamp(time)} "
+                f"({float(event.get('score', 0)):.2f})"
             )
 
         elif kind == "silence":
@@ -405,6 +422,12 @@ def prepare_events(data):
             parts.append(
                 "движение со звуком: "
                 + ", ".join(bucket["highlight"])
+            )
+
+        if bucket["laughter"]:
+            parts.append(
+                "смех: "
+                + ", ".join(bucket["laughter"])
             )
 
         if bucket["silence"]:
@@ -531,6 +554,8 @@ class DirectorPanel(QWidget):
         self.last_source = ""
         self.last_sources = []
         self.last_model = ""
+        self.last_vlog = False
+        self.auto_render = False
 
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
@@ -555,6 +580,8 @@ class DirectorPanel(QWidget):
 
         for name in STYLES:
             self.style.addItem(name)
+
+        self.style.setCurrentText("🔥 HYBRID — компания и абсурд")
 
         layout.addWidget(self.style)
 
@@ -758,6 +785,16 @@ class DirectorPanel(QWidget):
         except OSError:
             return False
 
+    def vlog_requested(self):
+        try:
+            name = self.style.currentText()
+        except Exception:
+            name = ""
+        return bool(
+            getattr(self.editor, "vlog_enabled", False)
+            or name.startswith("🎒")
+        )
+
     # ----------------------------------------
 
     def start(self):
@@ -819,6 +856,7 @@ class DirectorPanel(QWidget):
 
         transcript_text = ""
         events_text = ""
+        event_data = None
 
         duration = 0.0
 
@@ -891,6 +929,35 @@ class DirectorPanel(QWidget):
             style_name,
             "",
         )
+        vlog_mode = self.vlog_requested()
+        if vlog_mode:
+            style_name = "🎒 Влоги и поездки"
+            style_description = STYLES[style_name]
+        strict_laughter = (
+            bool(getattr(self.editor, "strict_laughter", True))
+            and not vlog_mode
+        )
+        if strict_laughter:
+            if not self.use_events.isChecked():
+                self.error(
+                    "Для строгого отбора «только со смехом» "
+                    "включите использование событий."
+                )
+                return
+            if not bool(getattr(self.editor, "laughter_enabled", True)):
+                self.error(
+                    "Для строгого отбора включите детектор смеха "
+                    "в настройках."
+                )
+                return
+        use_humor = (
+            not vlog_mode
+            and (
+                "Юмористический" in style_name
+                or "Игровой" in style_name
+                or "HYBRID" in style_name
+            )
+        )
 
         minutes = self.minutes.value()
 
@@ -917,17 +984,16 @@ class DirectorPanel(QWidget):
         prompt_dir = resource_path("prompts")
 
         try:
-            system_text = (
-                prompt_dir / 'director.txt'
-            ).read_text(encoding='utf-8-sig')
+            if vlog_mode:
+                system_text = (
+                    prompt_dir / 'vlog.txt'
+                ).read_text(encoding='utf-8-sig')
+            else:
+                system_text = (
+                    prompt_dir / 'director.txt'
+                ).read_text(encoding='utf-8-sig')
 
-            use_humor = (
-                'Юмористический' in style_name
-                or 'Игровой' in style_name
-                or 'HYBRID' in style_name
-            )
-
-            if use_humor:
+            if use_humor and not vlog_mode:
                 humor = (
                     prompt_dir / 'humor_hybrid.txt'
                 ).read_text(encoding='utf-8-sig')
@@ -1043,6 +1109,7 @@ class DirectorPanel(QWidget):
         self.last_limit = minutes * 60
         self.last_duration = duration
         self.last_humor = use_humor
+        self.last_vlog = vlog_mode
         self.last_source = path
         self.last_model = model
         self.last_result = ""
@@ -1074,6 +1141,10 @@ class DirectorPanel(QWidget):
             duration,
             self.last_limit,
             self.last_humor,
+            source=path,
+            events_data=event_data,
+            strict_laughter=strict_laughter,
+            vlog_mode=vlog_mode,
         )
 
         self.worker.status.connect(
@@ -1150,14 +1221,42 @@ class DirectorPanel(QWidget):
 
         style_name = self.style.currentText()
         style_description = STYLES.get(style_name, "")
+        vlog_mode = self.vlog_requested()
+        if vlog_mode:
+            style_name = "🎒 Влоги и поездки"
+            style_description = STYLES[style_name]
+        laughter_enabled = bool(
+            getattr(self.editor, "laughter_enabled", True)
+        )
+        laughter_sensitivity = int(
+            getattr(self.editor, "laughter_sensitivity", 55)
+        )
+        strict_laughter = bool(
+            getattr(self.editor, "strict_laughter", True)
+        ) and not vlog_mode
+        if strict_laughter and not self.use_events.isChecked():
+            self.error(
+                "Для строгого отбора по смеху включите "
+                "«Использовать события»."
+            )
+            return
+        if strict_laughter and not laughter_enabled:
+            self.error(
+                "Для строгого отбора включите «Определять смех "
+                "локально (YAMNet)» в настройках."
+            )
+            return
         minutes = self.minutes.value()
         instructions = (
             self.instructions.toPlainText().strip()
         )
         use_humor = (
-            "Юмористический" in style_name
-            or "Игровой" in style_name
-            or "HYBRID" in style_name
+            not vlog_mode
+            and (
+                "Юмористический" in style_name
+                or "Игровой" in style_name
+                or "HYBRID" in style_name
+            )
         )
         if use_humor:
             if "Игровой" in style_name:
@@ -1178,9 +1277,12 @@ class DirectorPanel(QWidget):
             for index, path in enumerate(paths)
         ]
         summary = (
-            "МУЛЬТИ-РОЛИК AutoCut AI v0.8.0\n\n"
+            "МУЛЬТИ-РОЛИК AutoCut AI v1.0\n\n"
             f"Файлов: {len(paths)}\n"
             f"Стиль: {style_name}\n"
+            f"Режим: "
+            + ("Влог" if vlog_mode else "Смешные моменты")
+            + "\n"
             + (
                 f"Лимит: {minutes} мин.\n"
                 if minutes
@@ -1191,6 +1293,17 @@ class DirectorPanel(QWidget):
             + "\nСобытия: "
             + ("да" if self.use_events.isChecked() else "нет")
             + "\nVision AI: не используется в мульти-режиме\n\n"
+            "Смех: "
+            + (
+                "строгий отбор (нужен реальный смех)"
+                if strict_laughter
+                else (
+                    "выключен"
+                    if not laughter_enabled
+                    else "как подсказка"
+                )
+            )
+            + f", чувствительность {laughter_sensitivity}/100\n\n"
             "ИСТОЧНИКИ:\n"
             + "\n".join(source_lines)
             + "\n\nПОЖЕЛАНИЯ:\n"
@@ -1208,7 +1321,7 @@ class DirectorPanel(QWidget):
             "и сборка одного ролика.",
             summary,
         )
-        if preview.exec() != QDialog.Accepted:
+        if not self.auto_render and preview.exec() != QDialog.Accepted:
             return
 
         self.last_limit = minutes * 60
@@ -1217,6 +1330,7 @@ class DirectorPanel(QWidget):
         self.last_source = paths[0]
         self.last_sources = list(paths)
         self.last_model = model
+        self.last_vlog = vlog_mode
         self.last_result = ""
         self.output.clear()
         self.generate.setEnabled(False)
@@ -1249,6 +1363,10 @@ class DirectorPanel(QWidget):
             self.editor.analysis.device.currentData(),
             self.editor.events_panel.mode.currentData(),
             use_humor,
+            use_laughter=laughter_enabled,
+            laughter_sensitivity=laughter_sensitivity,
+            strict_laughter=strict_laughter,
+            vlog_mode=vlog_mode,
         )
         self.worker.progress.connect(self.progress.setValue)
         self.worker.status.connect(self.status.setText)
@@ -1259,6 +1377,8 @@ class DirectorPanel(QWidget):
         self.worker.start()
 
     def multi_completed(self, result):
+        should_render = self.auto_render
+        self.auto_render = False
         if not isinstance(result, dict):
             self.error("Получен неизвестный формат результата.")
             return
@@ -1287,8 +1407,17 @@ class DirectorPanel(QWidget):
         self.editor.status.setText(
             "Smart Director: мульти-ролик готов"
         )
+        if should_render:
+            callback = getattr(
+                self.editor,
+                "auto_render_vlog",
+                None,
+            )
+            if callback is not None:
+                callback()
 
     def multi_cancelled(self):
+        self.auto_render = False
         self.status.setText("Мульти-ролик остановлен")
 
     def single_cancelled(self):
@@ -1369,6 +1498,7 @@ class DirectorPanel(QWidget):
             self.error(str(error))
 
     def failed(self, message):
+        self.auto_render = False
         self.status.setText(
             "Ошибка подключения к нейросети"
         )
@@ -1431,7 +1561,7 @@ class DirectorPanel(QWidget):
         try:
             content = (
                 "AutoCut AI — AI Director\n"
-                "Версия: 0.8.0\n"
+                "Версия: 1.0.0\n"
                 f"Модель: {self.last_model}\n"
                 f"Исходников: {len(self.last_sources) or 1}\n"
                 f"Первый исходник: {Path(self.last_source).name}\n"

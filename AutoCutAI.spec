@@ -12,7 +12,13 @@ hiddenimports = [
     "keyring.backends.Windows",
 ]
 
-for package in ("faster_whisper", "ctranslate2", "av", "imageio_ffmpeg"):
+for package in (
+    "faster_whisper",
+    "ctranslate2",
+    "av",
+    "imageio_ffmpeg",
+    "onnxruntime",
+):
     package_datas, package_binaries, package_hidden = collect_all(package)
     datas += package_datas
     binaries += package_binaries
@@ -23,6 +29,7 @@ for name in (
     "ctranslate2",
     "av",
     "imageio-ffmpeg",
+    "onnxruntime",
     "keyring",
     "PySide6",
 ):

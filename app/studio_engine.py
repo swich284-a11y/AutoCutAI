@@ -11,7 +11,7 @@ import datetime
 
 from json_tools import extract_json
 
-VERSION = "0.8.0"
+VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
 
 DIRECTOR_PROMPT = "\n".join([
@@ -205,8 +205,13 @@ HUMOR_PROMPT = "\n".join([
 
 
 def stamp(value):
-    n = max(0, int(value))
-    return f"{n//3600:02}:{n//60%60:02}:{n%60:02}"
+    n = max(0.0, float(value))
+    centiseconds = int(round(n * 100))
+    seconds, fraction = divmod(centiseconds, 100)
+    minutes, second = divmod(seconds, 60)
+    hours, minute = divmod(minutes, 60)
+    base = f"{hours:02}:{minute:02}:{second:02}"
+    return base + (f".{fraction:02}" if fraction else "")
 
 
 def _seconds(value):
@@ -329,8 +334,8 @@ def decode_groups(text, source_duration):
             if not isinstance(clip, dict):
                 raise ValueError("Некорректный фрагмент.")
 
-            a = int(round(_seconds(clip.get("start"))))
-            b = int(round(_seconds(clip.get("end"))))
+            a = round(_seconds(clip.get("start")), 2)
+            b = round(_seconds(clip.get("end")), 2)
             effect = _effect(clip.get("effect", "none"))
             replay = _flag(clip.get("replay", False))
 

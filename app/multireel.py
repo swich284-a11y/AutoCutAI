@@ -14,6 +14,7 @@ import multireel_core as core
 from json_tools import extract_json
 from net_client import RequestCancelled, chat_completion
 from paths import resource_path
+import scene_polish
 
 
 class Interrupted(Exception):
@@ -69,6 +70,10 @@ class MultiReelWorker(QThread):
         device,
         events_fps,
         humor,
+        use_laughter=True,
+        laughter_sensitivity=55,
+        strict_laughter=False,
+        vlog_mode=False,
     ):
         super().__init__()
         self.paths = [str(Path(p).resolve()) for p in paths]
@@ -86,7 +91,14 @@ class MultiReelWorker(QThread):
         self.device = device
         self.events_fps = events_fps
         self.humor = humor
-        self.prompt_path = resource_path("prompts", "multireel.txt")
+        self.use_laughter = bool(use_laughter)
+        self.laughter_sensitivity = int(laughter_sensitivity)
+        self.strict_laughter = bool(strict_laughter)
+        self.vlog_mode = bool(vlog_mode)
+        self.prompt_path = resource_path(
+            "prompts",
+            "vlog.txt" if self.vlog_mode else "multireel.txt",
+        )
 
     def check_cancel(self):
         if self.isInterruptionRequested():
@@ -234,6 +246,13 @@ class MultiReelWorker(QThread):
                             path,
                             self.events_fps,
                             0,
+                            use_laughter=(
+                                self.use_laughter
+                                and not self.vlog_mode
+                            ),
+                            laughter_sensitivity=(
+                                self.laughter_sensitivity
+                            ),
                         )
                         events_data = self.run_child(
                             worker,
@@ -294,14 +313,35 @@ class MultiReelWorker(QThread):
             )
             all_groups = []
             last_error = ""
+            if self.strict_laughter and not self.vlog_mode:
+                if not self.use_events or not self.use_laughter:
+                    raise ValueError(
+                        "Строгий отбор по смеху требует включённых "
+                        "событий и детектора смеха."
+                    )
             for chunk_index, chunk in enumerate(chunks, 1):
                 self.check_cancel()
+                if self.vlog_mode:
+                    discovery = (
+                        "Найди лучшие содержательные сцены для "
+                        "тёплого влога о поездке или событии. "
+                        "Бери моменты с понятным действием, "
+                        "красивыми планами и живыми эмоциями. "
+                        "Для каждого фрагмента обязательно укажи "
+                        "source (id VIDEO_XX). Время — локальное "
+                        "время этого файла."
+                    )
+                else:
+                    discovery = (
+                        "Найди кандидатов на смешные моменты во всех "
+                        "источниках этого блока. Для каждого фрагмента "
+                        "обязательно укажи source (id VIDEO_XX). Время — "
+                        "локальное время этого файла."
+                    )
                 body = (
                     "ЗАДАЧА ПРОХОДА 1\n"
-                    "Найди кандидатов на смешные моменты во всех "
-                    "источниках этого блока. Для каждого фрагмента "
-                    "обязательно укажи source (id VIDEO_XX). Время — "
-                    "локальное время этого файла.\n\n"
+                    + discovery
+                    + "\n\n"
                     "МАТЕРИАЛ\n"
                     "ИСТОЧНИКИ В БЛОКЕ: "
                     + ", ".join(chunk["sources"])
@@ -385,6 +425,22 @@ class MultiReelWorker(QThread):
             )
             if len(groups) > 120:
                 groups = groups[:120]
+            gated_out = 0
+            if self.strict_laughter and not self.vlog_mode:
+                before_count = len(groups)
+                groups = [
+                    group for group in groups
+                    if scene_polish.has_laughter(group, by_id)
+                ]
+                gated_out = before_count - len(groups)
+                if not groups:
+                    raise ValueError(
+                        "Строгий отбор по смеху не нашёл ни одной "
+                        f"сцены среди {before_count} кандидатов.\n"
+                        "Уменьшите порог/чувствительность, выключите "
+                        "строгий фильтр или проверьте, что в клипах "
+                        "есть слышимый смех."
+                    )
 
             self.status.emit(
                 "Проход 2: выбор лучших моментов и порядка..."
@@ -397,8 +453,15 @@ class MultiReelWorker(QThread):
             ]
             body = (
                 "ЗАДАЧА ПРОХОДА 2\n"
-                "Выбери из карточек лучшие моменты и расположи их "
-                "в порядке показа. Не обязательно брать все карточки. "
+                + (
+                    "Выбери лучшие сцены для тёплого влога и "
+                    "расположи их в порядке показа. "
+                    if self.vlog_mode
+                    else
+                    "Выбери из карточек лучшие моменты и расположи их "
+                    "в порядке показа. "
+                )
+                + "Не обязательно брать все карточки. "
                 "Думай о начале, развитии, callback-ах между файлами "
                 "и сильном финале. Соблюдай лимит времени.\n\n"
                 "ФАЙЛЫ ПРОЕКТА:\n"
@@ -463,6 +526,18 @@ class MultiReelWorker(QThread):
             plan_limit = (
                 self.minutes * 60 if self.minutes else 0
             )
+            selected, polish_stats = scene_polish.polish_groups(
+                selected,
+                by_id,
+                strict_laughter=False,
+                limit=plan_limit,
+                vlog=self.vlog_mode,
+            )
+            if not selected:
+                raise ValueError(
+                    "После уточнения контекста и лимита не осталось "
+                    "сцен. Увеличьте лимит или выберите другие моменты."
+                )
             plan, plan_total = core.build_plan(
                 selected,
                 plan_limit,
@@ -481,6 +556,10 @@ class MultiReelWorker(QThread):
                 "chunks": len(chunks),
                 "warnings": warnings,
                 "paths": self.paths,
+                "laughter_gated": gated_out,
+                "merged_groups": polish_stats.get("merged", 0),
+                "trimmed_groups": polish_stats.get("trimmed", 0),
+                "vlog_mode": self.vlog_mode,
             })
         except Interrupted:
             self.cancelled.emit()

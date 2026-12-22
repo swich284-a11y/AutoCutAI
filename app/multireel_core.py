@@ -5,7 +5,7 @@ import re
 
 from json_tools import extract_json
 
-VERSION = "0.8.0"
+VERSION = "1.0.0"
 
 TIME = r"\d{1,3}:[0-5]\d:[0-5]\d(?:[.,]\d{1,3})?"
 RANGE_RE = re.compile(
@@ -107,6 +107,7 @@ def prepare_events(data):
                 "scene": 0,
                 "loud": [],
                 "highlight": [],
+                "laughter": [],
                 "silence": [],
             }
         bucket = windows[window]
@@ -118,6 +119,10 @@ def prepare_events(data):
             bucket["loud"].append(stamp(time))
         elif kind == "highlight":
             bucket["highlight"].append(stamp(time))
+        elif kind == "laughter":
+            bucket["laughter"].append(
+                f"{stamp(time)} ({float(event.get('score', 0)):.2f})"
+            )
         elif kind == "silence":
             length = float(event.get("duration", 0))
             if length >= 3:
@@ -137,6 +142,8 @@ def prepare_events(data):
             parts.append(
                 "движение со звуком: " + ", ".join(bucket["highlight"])
             )
+        if bucket["laughter"]:
+            parts.append("смех: " + ", ".join(bucket["laughter"]))
         if bucket["silence"]:
             parts.append("паузы: " + ", ".join(bucket["silence"]))
         if parts:

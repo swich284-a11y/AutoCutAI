@@ -1,6 +1,7 @@
 """AutoCut AI — окно приложения и главная логика."""
 
 import json
+import locale
 import sys
 import traceback
 from pathlib import Path
@@ -26,6 +27,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QScrollArea,
+    QSpinBox,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -41,7 +44,7 @@ from player_widget import PlayerPanel
 from render_panel import RenderPanel
 from theme import STYLE
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "1.0.0"
 CONFIG = ROOT / "config" / "settings.json"
 VIDEO_EXTENSIONS = {
     ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mts",
@@ -166,6 +169,15 @@ class AutoCut(QMainWindow):
         self.pending_message = ""
         self.pending_is_chat = False
         self.key_base = None
+        self.laughter_enabled = True
+        self.laughter_sensitivity = 55
+        self.strict_laughter = True
+        self.vlog_enabled = False
+        self.vlog_captions = True
+        self.vlog_transitions = True
+        self.vlog_music = True
+        self.vlog_music_volume = 22
+        self.normalize_audio = True
 
         content = QFrame()
         content.setObjectName("root")
@@ -247,6 +259,16 @@ class AutoCut(QMainWindow):
         version.setObjectName("versionPill")
         layout.addWidget(version)
         layout.addStretch()
+
+        quick = QPushButton("⚡ Быстрый влог")
+        quick.setObjectName("primary")
+        quick.setToolTip(
+            "Автоматически проанализировать все видео, собрать "
+            "план и смонтировать готовый влог с титрами, "
+            "музыкой и переходами."
+        )
+        quick.clicked.connect(self.quick_vlog)
+        layout.addWidget(quick)
 
         for name, action in [
             ("＋ Новый проект", self.new_project),
@@ -436,9 +458,133 @@ class AutoCut(QMainWindow):
         info.setObjectName("infoCard")
         info.setWordWrap(True)
         form.addWidget(info)
+
+        form.addWidget(self._section_label("МОНТАЖ"))
+        self.normalize_box = QCheckBox(
+            "Нормализовать громкость при экспорте"
+        )
+        self.normalize_box.setToolTip(
+            "Выравнивает громкость итогового ролика до комфортного "
+            "уровня (loudnorm, около −16 LUFS)."
+        )
+        self.normalize_box.setChecked(self.normalize_audio)
+        form.addWidget(self.normalize_box)
+
+        form.addWidget(self._section_label("СМЕХ"))
+        self.laughter_box = QCheckBox(
+            "Определять смех локально (YAMNet)"
+        )
+        self.laughter_box.setToolTip(
+            "Локальный анализ звука: ищет смех, хихиканье и "
+            "реакцию компании. Не отправляет аудио в API."
+        )
+        self.laughter_box.setChecked(self.laughter_enabled)
+        form.addWidget(self.laughter_box)
+
+        self.laughter_sens = QSpinBox()
+        self.laughter_sens.setRange(0, 100)
+        self.laughter_sens.setValue(self.laughter_sensitivity)
+        self.laughter_sens.setSuffix(" / 100")
+        self.laughter_sens.setToolTip(
+            "Чем выше значение, тем больше тихих смешков будет "
+            "засчитано. Слишком высокое значение ловит речь и музыку."
+        )
+        form.addWidget(QLabel("Чувствительность к смеху"))
+        form.addWidget(self.laughter_sens)
+
+        self.strict_box = QCheckBox(
+            "Только сцены, где слышен смех (строгий отбор)"
+        )
+        self.strict_box.setToolTip(
+            "Сцена попадёт в ролик, только если рядом с ней "
+            "детектор услышал реальный смех. Тишина после шутки "
+            "такие сцены отсекает."
+        )
+        self.strict_box.setChecked(self.strict_laughter)
+        form.addWidget(self.strict_box)
+
+        form.addWidget(self._section_label("ВЛОГ-РЕЖИМ"))
+        self.vlog_box = QCheckBox(
+            "Режим для влогов и поездок"
+        )
+        self.vlog_box.setToolTip(
+            "Лёгкий тёплый монтаж: подписи, плавные переходы, "
+            "фоновая музыка с приглушением под голос. Строгий "
+            "отбор по смеху в этом режиме отключается."
+        )
+        self.vlog_box.setChecked(self.vlog_enabled)
+        form.addWidget(self.vlog_box)
+
+        self.vlog_captions_box = QCheckBox(
+            "Добавлять подписи и даты"
+        )
+        self.vlog_captions_box.setChecked(self.vlog_captions)
+        form.addWidget(self.vlog_captions_box)
+
+        self.vlog_transitions_box = QCheckBox(
+            "Плавные переходы между сценами"
+        )
+        self.vlog_transitions_box.setChecked(self.vlog_transitions)
+        form.addWidget(self.vlog_transitions_box)
+
+        self.vlog_music_box = QCheckBox(
+            "Добавлять фоновую музыку"
+        )
+        self.vlog_music_box.setChecked(self.vlog_music)
+        form.addWidget(self.vlog_music_box)
+
+        self.vlog_volume = QSpinBox()
+        self.vlog_volume.setRange(0, 100)
+        self.vlog_volume.setValue(self.vlog_music_volume)
+        self.vlog_volume.setSuffix(" %")
+        self.vlog_volume.setToolTip(
+            "Громкость фоновой музыки относительно голоса. "
+            "Во время речи музыка автоматически приглушается."
+        )
+        form.addWidget(QLabel("Громкость фоновой музыки"))
+        form.addWidget(self.vlog_volume)
+
+        for widget in (
+            self.normalize_box,
+            self.laughter_box,
+            self.strict_box,
+            self.vlog_box,
+            self.vlog_captions_box,
+            self.vlog_transitions_box,
+            self.vlog_music_box,
+        ):
+            widget.toggled.connect(self._settings_changed)
+        self.laughter_sens.valueChanged.connect(
+            self._settings_changed
+        )
+        self.vlog_volume.valueChanged.connect(
+            self._settings_changed
+        )
+
         form.addStretch()
-        self.tabs.addTab(settings, "Настройки")
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.NoFrame)
+        settings_scroll.setWidget(settings)
+        self.tabs.addTab(settings_scroll, "Настройки")
         return side
+
+    @staticmethod
+    def _section_label(text):
+        label = QLabel(text)
+        label.setObjectName("eyebrow")
+        return label
+
+    def _settings_changed(self, *_):
+        self.normalize_audio = self.normalize_box.isChecked()
+        self.laughter_enabled = self.laughter_box.isChecked()
+        self.laughter_sensitivity = self.laughter_sens.value()
+        self.strict_laughter = self.strict_box.isChecked()
+        self.vlog_enabled = self.vlog_box.isChecked()
+        self.vlog_captions = self.vlog_captions_box.isChecked()
+        self.vlog_transitions = self.vlog_transitions_box.isChecked()
+        self.vlog_music = self.vlog_music_box.isChecked()
+        self.vlog_music_volume = self.vlog_volume.value()
 
     # ----------------------------------------
     def url_changed(self):
@@ -523,6 +669,77 @@ class AutoCut(QMainWindow):
         if error == QMediaPlayer.NoError:
             return
         self.status.setText("Ошибка воспроизведения: " + message)
+
+    def quick_vlog(self):
+        if (
+            self.director.worker is not None
+            or self.render_panel.worker is not None
+        ):
+            self.show_error(
+                "Дождитесь завершения текущей операции "
+                "или остановите её."
+            )
+            return
+        if not self.files:
+            self.show_error(
+                "Сначала добавьте видео в медиатеку."
+            )
+            return
+        model = self.model.currentText().strip()
+        if not model:
+            self.tabs.setCurrentIndex(5)
+            self.show_error(
+                "Сначала выберите модель API во вкладке "
+                "«Настройки»."
+            )
+            return
+        try:
+            normalize_url(self.api_url.text())
+        except ValueError as error:
+            self.tabs.setCurrentIndex(5)
+            self.show_error(error)
+            return
+        answer = QMessageBox.question(
+            self,
+            "Быстрый влог",
+            f"Файлов в медиатеке: {len(self.files)}\n\n"
+            "Будет выполнен локальный анализ всех видео "
+            "(расшифровка и события, включая смех), затем "
+            "два прохода API и автоматический монтаж с "
+            "титрами, музыкой и плавными переходами.\n\n"
+            "Запросы к API могут быть платными. Продолжить?",
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        self.vlog_box.setChecked(True)
+        self.vlog_captions_box.setChecked(True)
+        self.vlog_transitions_box.setChecked(True)
+        self.vlog_music_box.setChecked(True)
+        self.normalize_box.setChecked(True)
+        self._settings_changed()
+
+        self.tabs.setCurrentWidget(self.director)
+        self.director.style.setCurrentText("🎒 Влоги и поездки")
+        self.director.use_multi.setChecked(True)
+        self.director.use_transcript.setChecked(True)
+        self.director.use_events.setChecked(True)
+        self.director.minutes.setValue(3)
+        self.director.auto_render = True
+        self.director.start()
+        if self.director.worker is None:
+            self.director.auto_render = False
+
+    def auto_render_vlog(self):
+        if not self.render_panel.from_director():
+            return
+        self.tabs.setCurrentWidget(self.render_panel)
+        self.render_panel.auto_render()
+        if self.render_panel.worker is None:
+            self.show_error(
+                "Не удалось запустить автоматический монтаж. "
+                "Проверьте план во вкладке «Монтаж»."
+            )
 
     # ----------------------------------------
     def new_project(self):
@@ -615,6 +832,35 @@ class AutoCut(QMainWindow):
                     self.api_key.setText(saved)
                     self.remember.setChecked(True)
 
+            self.normalize_box.setChecked(
+                bool(data.get("normalize_audio", True))
+            )
+            self.laughter_box.setChecked(
+                bool(data.get("laughter_enabled", True))
+            )
+            self.laughter_sens.setValue(
+                int(data.get("laughter_sensitivity", 55))
+            )
+            self.strict_box.setChecked(
+                bool(data.get("strict_laughter", True))
+            )
+            self.vlog_box.setChecked(
+                bool(data.get("vlog_enabled", False))
+            )
+            self.vlog_captions_box.setChecked(
+                bool(data.get("vlog_captions", True))
+            )
+            self.vlog_transitions_box.setChecked(
+                bool(data.get("vlog_transitions", True))
+            )
+            self.vlog_music_box.setChecked(
+                bool(data.get("vlog_music", True))
+            )
+            self.vlog_volume.setValue(
+                int(data.get("vlog_music_volume", 22))
+            )
+            self._settings_changed()
+
         except Exception:
             self.api_status.setText(
                 "Настройки или сохранённый ключ недоступны."
@@ -622,6 +868,7 @@ class AutoCut(QMainWindow):
 
     def save_config(self):
         try:
+            self._settings_changed()
             base = normalize_url(self.api_url.text())
             remember = self.remember.isChecked()
 
@@ -641,6 +888,15 @@ class AutoCut(QMainWindow):
                 "url": base,
                 "model": self.model.currentText().strip(),
                 "remember": remember,
+                "normalize_audio": self.normalize_audio,
+                "laughter_enabled": self.laughter_enabled,
+                "laughter_sensitivity": self.laughter_sensitivity,
+                "strict_laughter": self.strict_laughter,
+                "vlog_enabled": self.vlog_enabled,
+                "vlog_captions": self.vlog_captions,
+                "vlog_transitions": self.vlog_transitions,
+                "vlog_music": self.vlog_music,
+                "vlog_music_volume": self.vlog_music_volume,
             }
 
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
@@ -908,7 +1164,7 @@ def _set_windows_app_id():
     try:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "AutoCut.AI.Studio.0.8.0"
+            "AutoCut.AI.Studio.1.0.0"
         )
     except Exception:
         pass
@@ -956,6 +1212,7 @@ def _schedule_smoke_test(app, window):
             import ctranslate2  # noqa: F401
             import faster_whisper  # noqa: F401
             import imageio_ffmpeg
+            import onnxruntime  # noqa: F401
 
             ffmpeg = Path(imageio_ffmpeg.get_ffmpeg_exe())
             if not ffmpeg.is_file():
@@ -964,6 +1221,8 @@ def _schedule_smoke_test(app, window):
                 raise RuntimeError("PlayerPanel.play_clip отсутствует")
             if not hasattr(window.director, "cancel_button"):
                 raise RuntimeError("Кнопка отмены режиссёра отсутствует")
+            if not hasattr(window, "vlog_box"):
+                raise RuntimeError("Настройки влог-режима отсутствуют")
             if not hasattr(window, "stop_btn"):
                 raise RuntimeError("Кнопка остановки API отсутствует")
             if window.tabs.count() != 6:
@@ -976,6 +1235,7 @@ def _schedule_smoke_test(app, window):
                 "director.txt",
                 "humor_hybrid.txt",
                 "multireel.txt",
+                "vlog.txt",
                 "assistant.txt",
             ):
                 if len(load_prompt(name)) < 1000:
@@ -986,6 +1246,27 @@ def _schedule_smoke_test(app, window):
             check = resource_path("assets", "check.png")
             if not check.is_file():
                 raise RuntimeError("Галочка чекбокса не найдена в сборке")
+            laughter_model = resource_path(
+                "assets", "laughter", "yamnet.onnx"
+            )
+            if not laughter_model.is_file():
+                raise RuntimeError("Модель смеха не найдена в сборке")
+            font = resource_path(
+                "assets", "fonts", "DejaVuSans-Bold.ttf"
+            )
+            if not font.is_file():
+                raise RuntimeError("Шрифт титров не найден в сборке")
+            import numpy as np
+            from laughter import detect_laughter
+
+            if not isinstance(
+                detect_laughter(
+                    np.zeros(15600, dtype=np.float32),
+                    sensitivity=0,
+                ),
+                list,
+            ):
+                raise RuntimeError("Детектор смеха не запустился")
             (logs / "smoke-ok.txt").write_text(
                 f"AutoCut AI {APP_VERSION} smoke OK\n"
                 f"ffmpeg: {ffmpeg}\n"
@@ -1008,6 +1289,13 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setApplicationName("AutoCut AI")
     app.setOrganizationName("AutoCut AI")
+    # PyAV декодирует системные сообщения libav как ASCII. В русской
+    # локали LC_MESSAGES это может дать UnicodeDecodeError при ресемплинге
+    # аудио Whisper. Сами сообщения об ошибках нам нужны только на английском.
+    try:
+        locale.setlocale(locale.LC_MESSAGES, "C")
+    except (AttributeError, locale.Error):
+        pass
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     _install_exception_hook()

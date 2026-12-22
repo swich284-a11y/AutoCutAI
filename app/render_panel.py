@@ -1,13 +1,18 @@
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import textwrap
+import time
 import uuid
+import wave
 
-from paths import ROOT
+from paths import ROOT, resource_path
 
 import imageio_ffmpeg
+import music as music_engine
 
 from PySide6.QtCore import (
     Qt,
@@ -34,6 +39,7 @@ from PySide6.QtWidgets import (
 
 import studio_engine as studio
 import multireel_core as core
+import edl as edl_engine
 from anti_loop import clean_clips
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -74,6 +80,8 @@ class RenderWorker(QThread):
         resolution,
         quality,
         sources=None,
+        vlog_options=None,
+        normalize_audio=False,
     ):
         super().__init__()
 
@@ -88,12 +96,15 @@ class RenderWorker(QThread):
         self.resolution = resolution
         self.quality = quality
         self.limit_seconds = 0
+        self.target_size = None
+        self.vlog_options = dict(vlog_options or {})
+        self.normalize_audio = bool(normalize_audio)
 
     def check_cancel(self):
         if self.isInterruptionRequested():
             raise RenderCancelled()
 
-    def execute(self, command):
+    def execute(self, command, cwd=None):
         self.check_cancel()
 
         options = {}
@@ -102,6 +113,8 @@ class RenderWorker(QThread):
             options["creationflags"] = (
                 subprocess.CREATE_NO_WINDOW
             )
+        if cwd:
+            options["cwd"] = str(cwd)
 
         with tempfile.TemporaryFile() as errors:
             process = subprocess.Popen(
@@ -172,18 +185,14 @@ class RenderWorker(QThread):
                 "-crf", str(self.quality),
             ]
 
-        if self.resolution == 720:
+        if self.target_size:
+            width, height = self.target_size
             filters = (
-                "scale=-2:720,"
+                f"scale={width}:{height}:"
+                "force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
                 "setsar=1,fps=30,format=yuv420p"
             )
-
-        elif self.resolution == 1080:
-            filters = (
-                "scale=-2:1080,"
-                "setsar=1,fps=30,format=yuv420p"
-            )
-
         else:
             filters = (
                 "scale=trunc(iw/2)*2:"
@@ -197,6 +206,30 @@ class RenderWorker(QThread):
             "-pix_fmt", "yuv420p",
         ]
 
+    def choose_target_size(self):
+        if self.resolution == 720:
+            return (1280, 720)
+        if self.resolution == 1080:
+            return (1920, 1080)
+        for clip in self.clips:
+            try:
+                source = self.clip_source(clip)
+                if not source or not Path(source).is_file():
+                    continue
+                import av
+                with av.open(source) as movie:
+                    stream = next(
+                        (s for s in movie.streams if s.type == "video"),
+                        None,
+                    )
+                    if stream is not None:
+                        width = max(2, int(stream.width) // 2 * 2)
+                        height = max(2, int(stream.height) // 2 * 2)
+                        return (width, height)
+            except Exception:
+                continue
+        return None
+
     def clip_source(self, clip):
         source_id = str(clip.get("source") or "").upper()
         if source_id and source_id in self.sources:
@@ -207,8 +240,296 @@ class RenderWorker(QThread):
             "У фрагмента не указан исходный файл."
         )
 
+    @staticmethod
+    def media_info(path):
+        import av
+
+        with av.open(str(path)) as movie:
+            duration = (
+                float(movie.duration) / 1_000_000
+                if movie.duration
+                else 0.0
+            )
+            return bool(movie.streams.audio), duration
+
+    def codec_options(self):
+        options = self.video_options()
+        if "-vf" in options:
+            index = options.index("-vf")
+            del options[index:index + 2]
+        return options
+
+    def font_file(self):
+        names = ["DejaVuSans-Bold.ttf", "DejaVuSans.ttf"]
+        candidates = [
+            resource_path("assets", "fonts", name)
+            for name in names
+        ]
+        candidates.extend([
+            Path("C:/Windows/Fonts/segoeuib.ttf"),
+            Path("C:/Windows/Fonts/arialbd.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ])
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def caption_text(self, clip):
+        text = clip.get("caption")
+        if not text:
+            text = core.clean_title(
+                clip.get("title", "")
+            )
+        text = " ".join(str(text).split())
+        if not text or text == "Сцена":
+            return ""
+        source = ""
+        source_id = str(clip.get("source") or "").upper()
+        if source_id and source_id in self.sources:
+            source = self.sources[source_id]
+        elif self.source:
+            source = self.source
+        if source:
+            name = Path(source).name
+            match = re.search(
+                r"(?<!\d)(20\d{2})[-_.](\d{2})[-_.](\d{2})(?!\d)",
+                name,
+            )
+            if match:
+                date = (
+                    f"{match.group(3)}.{match.group(2)}."
+                    f"{match.group(1)}"
+                )
+                if date not in text:
+                    text = f"{date} · {text}"
+        return "\n".join(
+            textwrap.wrap(text, width=34)[:3]
+        )
+
+    def caption_filter(self, clip, folder, index, window=None):
+        if not self.vlog_options.get("captions"):
+            return ""
+        text = self.caption_text(clip)
+        if not text:
+            return ""
+        font = self.font_file()
+        if not font:
+            return ""
+
+        font_dst = folder / "font.ttf"
+        if not font_dst.exists():
+            shutil.copyfile(font, font_dst)
+
+        name = f"caption_{index:05d}.txt"
+        (folder / name).write_text(
+            text,
+            encoding="utf-8",
+        )
+        if self.resolution == 1080:
+            size = 44
+        elif self.resolution == 720:
+            size = 34
+        else:
+            size = 38
+
+        enable = ""
+        if window is not None:
+            start, end = window
+            if end - start < 0.5:
+                return ""
+            enable = (
+                f":enable='between(t,{start:.3f},{end:.3f})'"
+            )
+
+        return (
+            "drawtext=fontfile=font.ttf:"
+            f"textfile={name}:"
+            f"fontsize={size}:"
+            "fontcolor=white:"
+            "borderw=2:"
+            "bordercolor=black@0.75:"
+            "box=1:"
+            "boxcolor=black@0.35:"
+            "boxborderw=14:"
+            "line_spacing=8:"
+            "x=(w-text_w)/2:"
+            "y=h-text_h-70"
+            + enable
+        )
+
+    def clip_video_options(self, clip, folder, index, caption_window=None):
+        options = studio.clip_filter(
+            self.video_options(),
+            clip,
+        )
+        caption = self.caption_filter(
+            clip,
+            folder,
+            index,
+            caption_window,
+        )
+        if caption:
+            index = options.index("-vf") + 1
+            options[index] += "," + caption
+        return options
+
+    def assemble_xfade(self, files, durations, output):
+        if len(files) < 2:
+            return False
+        transition = min(
+            0.45,
+            min(durations) / 2.5,
+        )
+        if transition < 0.12:
+            return False
+
+        parts = []
+        for index in range(len(files)):
+            parts.append(
+                f"[{index}:v]setpts=PTS-STARTPTS[v{index}]"
+            )
+            parts.append(
+                f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]"
+            )
+
+        video = "v0"
+        audio = "a0"
+        for index in range(1, len(files)):
+            offset = (
+                sum(durations[:index])
+                - transition * index
+            )
+            if offset <= 0.05:
+                return False
+            parts.append(
+                f"[{video}][v{index}]xfade="
+                f"transition=fade:"
+                f"duration={transition:.3f}:"
+                f"offset={offset:.3f}"
+                f"[vx{index}]"
+            )
+            parts.append(
+                f"[{audio}][a{index}]acrossfade="
+                f"d={transition:.3f}:"
+                "c1=tri:c2=tri"
+                f"[ax{index}]"
+            )
+            video = f"vx{index}"
+            audio = f"ax{index}"
+
+        command = [
+            FFMPEG,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-y",
+        ]
+        for file in files:
+            command.extend(["-i", str(file)])
+        command.extend([
+            "-filter_complex",
+            ";".join(parts),
+            "-map", f"[{video}]",
+            "-map", f"[{audio}]",
+            *self.codec_options(),
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(output),
+        ])
+        self.execute(command)
+        return True
+
+    def postprocess(self, source, folder, output):
+        has_audio, duration = self.media_info(source)
+        volume = int(
+            self.vlog_options.get("music_volume", 0)
+        )
+        use_music = (
+            bool(self.vlog_options.get("music"))
+            and volume > 0
+        )
+        if not use_music and not self.normalize_audio:
+            return False
+        if not has_audio and not use_music:
+            return False
+        if duration <= 0:
+            raise RuntimeError(
+                "Не удалось определить длительность ролика."
+            )
+
+        music_path = None
+        if use_music:
+            music_path = folder / "ambient.wav"
+            music_engine.synthesize(
+                music_path,
+                duration,
+            )
+
+        command = [
+            FFMPEG,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-y",
+            "-i", str(source),
+        ]
+        if use_music:
+            command.extend(["-i", str(music_path)])
+
+        parts = []
+        if use_music:
+            gain = max(0.0, min(1.0, volume / 100.0))
+            parts.append(
+                f"[1:a]volume={gain:.3f}[m]"
+            )
+            if has_audio:
+                parts.append(
+                    "[m][0:a]sidechaincompress="
+                    "threshold=0.04:ratio=8:"
+                    "attack=25:release=420:"
+                    "makeup=1[duck]"
+                )
+                parts.append(
+                    "[0:a][duck]amix="
+                    "inputs=2:duration=first:"
+                    "dropout_transition=0[mix0]"
+                )
+                audio_label = "mix0"
+            else:
+                audio_label = "m"
+        else:
+            audio_label = "0:a"
+
+        if self.normalize_audio:
+            parts.append(
+                f"[{audio_label}]loudnorm="
+                "I=-16:TP=-1.5:LRA=11"
+                "[aout]"
+            )
+            audio_label = "aout"
+
+        if not audio_label:
+            return False
+
+        command.extend([
+            "-filter_complex",
+            ";".join(parts),
+            "-map", "0:v:0",
+            "-map", f"[{audio_label}]",
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(output),
+        ])
+        self.execute(command)
+        return True
+
     def run(self):
         partial = None
+        post = None
 
         try:
             CACHE.mkdir(
@@ -257,6 +578,24 @@ class RenderWorker(QThread):
                 + uuid.uuid4().hex[:10]
                 + ".partial.mp4"
             )
+
+            self.target_size = self.choose_target_size()
+
+            clip_lengths = [
+                float(clip["end"]) - float(clip["start"])
+                for clip in self.clips
+            ]
+            transition = 0.0
+            if (
+                bool(self.vlog_options.get("transitions"))
+                and len(self.clips) > 1
+            ):
+                transition = min(
+                    0.45,
+                    min(clip_lengths) / 2.5,
+                )
+                if transition < 0.12:
+                    transition = 0.0
 
             with tempfile.TemporaryDirectory(
                 dir=str(CACHE)
@@ -316,9 +655,24 @@ class RenderWorker(QThread):
                         "-map_metadata", "-1",
                         "-sn",
                         "-dn",
-                        *studio.clip_filter(
-                            self.video_options(),
+                        *self.clip_video_options(
                             clip,
+                            folder,
+                            index,
+                            caption_window=(
+                                (
+                                    transition if index > 0 else 0.0
+                                ) + 0.15,
+                                duration
+                                - (
+                                    transition
+                                    if index < total - 1
+                                    else 0.0
+                                )
+                                - 0.15,
+                            )
+                            if self.vlog_options.get("captions")
+                            else None,
                         ),
                         "-c:a", "pcm_s16le",
                         "-ar", "48000",
@@ -326,7 +680,7 @@ class RenderWorker(QThread):
                         str(output),
                     ]
 
-                    self.execute(command)
+                    self.execute(command, cwd=folder)
 
                     if (
                         not output.exists()
@@ -349,39 +703,69 @@ class RenderWorker(QThread):
 
                 self.check_cancel()
 
-                self.status.emit(
-                    "Склейка фрагментов..."
+                infos = [
+                    self.media_info(file)
+                    for file in files
+                ]
+                durations = []
+                for info, clip in zip(infos, self.clips):
+                    length = info[1]
+                    if length <= 0.05:
+                        length = (
+                            float(clip["end"])
+                            - float(clip["start"])
+                        )
+                    durations.append(length)
+
+                use_transitions = (
+                    bool(
+                        self.vlog_options.get("transitions")
+                    )
+                    and len(files) > 1
+                    and all(info[0] for info in infos)
                 )
+                if use_transitions:
+                    self.status.emit(
+                        "Добавление плавных переходов..."
+                    )
+                    self.progress.emit(93)
+                    use_transitions = self.assemble_xfade(
+                        files,
+                        durations,
+                        partial,
+                    )
 
-                listing = folder / "clips.txt"
+                if not use_transitions:
+                    self.status.emit(
+                        "Склейка фрагментов..."
+                    )
+                    listing = folder / "clips.txt"
+                    listing.write_text(
+                        "\n".join(
+                            f"file '{file.name}'"
+                            for file in files
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.execute([
+                        FFMPEG,
+                        "-hide_banner",
+                        "-loglevel", "error",
+                        "-nostdin",
+                        "-y",
+                        "-f", "concat",
+                        "-safe", "1",
+                        "-i", str(listing),
+                        "-map", "0:v:0",
+                        "-map", "0:a:0?",
+                        "-c:v", "copy",
+                        "-c:a", "aac",
+                        "-b:a", "192k",
+                        "-movflags", "+faststart",
+                        str(partial),
+                    ])
 
-                listing.write_text(
-                    "\n".join(
-                        f"file '{file.name}'"
-                        for file in files
-                    ),
-                    encoding="utf-8",
-                )
-
-                self.execute([
-                    FFMPEG,
-                    "-hide_banner",
-                    "-loglevel", "error",
-                    "-nostdin",
-                    "-y",
-                    "-f", "concat",
-                    "-safe", "1",
-                    "-i", str(listing),
-                    "-map", "0:v:0",
-                    "-map", "0:a:0?",
-                    "-c:v", "copy",
-                    "-c:a", "aac",
-                    "-b:a", "192k",
-                    "-movflags", "+faststart",
-                    str(partial),
-                ])
-
-                self.progress.emit(98)
+                self.progress.emit(96)
 
                 self.check_cancel()
 
@@ -398,10 +782,48 @@ class RenderWorker(QThread):
                         "Файл назначения уже существует."
                     )
 
-                self.status.emit("Проверка итогового MP4...")
-                studio.check_movie(partial, self.limit_seconds)
+                needs_post = (
+                    self.normalize_audio
+                    or (
+                        bool(
+                            self.vlog_options.get("music")
+                        )
+                        and int(
+                            self.vlog_options.get(
+                                "music_volume", 0
+                            )
+                        ) > 0
+                    )
+                )
+                final = partial
+                if needs_post:
+                    self.status.emit(
+                        "Обработка звука и музыки..."
+                    )
+                    post = self.output.with_name(
+                        self.output.stem
+                        + "_"
+                        + uuid.uuid4().hex[:10]
+                        + ".post.mp4"
+                    )
+                    if self.postprocess(
+                        partial,
+                        folder,
+                        post,
+                    ):
+                        final = post
+
+                self.progress.emit(98)
                 self.check_cancel()
-                partial.rename(self.output)
+
+                self.status.emit("Проверка итогового MP4...")
+                studio.check_movie(final, self.limit_seconds)
+                self.check_cancel()
+                if final == partial:
+                    partial.rename(self.output)
+                else:
+                    partial.unlink()
+                    post.rename(self.output)
 
                 self.progress.emit(100)
 
@@ -421,6 +843,11 @@ class RenderWorker(QThread):
                     partial.unlink()
                 except OSError:
                     pass
+            if post and post.exists():
+                try:
+                    post.unlink()
+                except OSError:
+                    pass
 
 
 class RenderPanel(QWidget):
@@ -432,11 +859,12 @@ class RenderPanel(QWidget):
         self.source = None
         self.sources = {}
         self.plan_text = ""
+        self.vlog_mode = False
 
         layout = QVBoxLayout(self)
         layout.setSpacing(7)
 
-        title = QLabel("✦ Автоматический монтаж")
+        title = QLabel("✦ Монтаж и мини-редактор")
         title.setObjectName("title")
 
         layout.addWidget(title)
@@ -460,6 +888,13 @@ class RenderPanel(QWidget):
 
         load_row.addWidget(load)
         load_row.addWidget(director)
+
+        edl_button = QPushButton("Экспорт EDL")
+        edl_button.setToolTip(
+            "CMX 3600 EDL для VideoCraft, DaVinci Resolve и других NLE"
+        )
+        edl_button.clicked.connect(self.export_edl)
+        load_row.addWidget(edl_button)
 
         controls.addLayout(load_row)
 
@@ -671,6 +1106,42 @@ class RenderPanel(QWidget):
             str(text),
         )
 
+    def export_edl(self):
+        clips = self.effective_clips()
+        if not clips:
+            self.error("Нет выбранных фрагментов для EDL.")
+            return
+
+        default = (
+            Path(self.source).stem + ".edl"
+            if self.source
+            else "AutoCut.edl"
+        )
+        folder = ROOT / "exports"
+        folder.mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Экспорт EDL",
+            str(folder / default),
+            "CMX 3600 EDL (*.edl);;Все файлы (*)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".edl"):
+            path += ".edl"
+        try:
+            edl_engine.write_edl(
+                path,
+                clips,
+                sources=self.sources,
+                fallback_source=self.source,
+                title="AutoCut AI v1.0.0",
+            )
+        except Exception as error:
+            self.error(str(error))
+            return
+        self.status.setText("EDL сохранён: " + path)
+
     def selected_source(self):
         row = self.editor.media.currentRow()
 
@@ -707,6 +1178,8 @@ class RenderPanel(QWidget):
             )
 
             self.apply_plan(text, source)
+            self.vlog_mode = False
+            self.update_info()
 
         except Exception as error:
             self.error(error)
@@ -719,15 +1192,26 @@ class RenderPanel(QWidget):
                 "Режиссёр ещё не создал план.\n"
                 "Можно загрузить сохранённый TXT."
             )
-            return
+            return False
 
         try:
             self.apply_plan(
                 director.last_result,
                 director.last_source or None,
             )
+            if (
+                self.plan_text != director.last_result
+                or not self.list.count()
+            ):
+                return False
+            self.vlog_mode = bool(
+                getattr(director, "last_vlog", False)
+            )
+            self.update_info()
+            return True
         except Exception as error:
             self.error(error)
+            return False
 
     def apply_plan(self, text, source):
         clips = parse_plan(
@@ -917,6 +1401,19 @@ class RenderPanel(QWidget):
 
         self.info.setText(
             f"Видео: {filename}\n"
+            + (
+                "Режим: Влог\n"
+                if (
+                    self.vlog_mode
+                    or getattr(
+                        self.editor,
+                        "vlog_enabled",
+                        False,
+                    )
+                )
+                else ""
+            )
+            +
             f"Фрагментов: {len(clips)}\n"
             f"Длительность: {timestamp(duration)}\n"
             f"Убрано повторов: {timestamp(removed)}\n"
@@ -1097,6 +1594,18 @@ class RenderPanel(QWidget):
             )
             return
 
+        vlog_mode = bool(
+            self.vlog_mode
+            or getattr(
+                self.editor,
+                "vlog_enabled",
+                False,
+            )
+        )
+        resolution = self.resolution.currentData()
+        if vlog_mode and not resolution:
+            resolution = 720
+
         for clip in clips:
             source = self.source_path(clip)
             if not source or not Path(source).is_file():
@@ -1152,7 +1661,9 @@ class RenderPanel(QWidget):
             exist_ok=True,
         )
 
-        if self.sources:
+        if vlog_mode:
+            name = "AutoCut_Vlog"
+        elif self.sources:
             name = "AutoCut_MultiReel"
         else:
             name = Path(self.source).stem
@@ -1161,41 +1672,62 @@ class RenderPanel(QWidget):
             name + "_AutoCut.mp4"
         )
 
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Экспорт видео",
-            str(default),
-            "MP4 (*.mp4)",
-        )
+        auto = bool(getattr(self, "_auto_render", False))
 
-        if not path:
-            return
-
-        if not path.lower().endswith(".mp4"):
-            path += ".mp4"
-
-        if Path(path).exists():
-            self.error(
-                "Выберите новое имя файла.\n"
-                "Существующие видео не перезаписываются."
+        if auto:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            path = str(EXPORTS / f"AutoCut_Vlog_{stamp}.mp4")
+            counter = 1
+            while Path(path).exists():
+                path = str(
+                    EXPORTS
+                    / f"AutoCut_Vlog_{stamp}_{counter}.mp4"
+                )
+                counter += 1
+        else:
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Экспорт видео",
+                str(default),
+                "MP4 (*.mp4)",
             )
-            return
 
-        answer = QMessageBox.question(
-            self,
-            "Начать монтаж?",
-            f"Фрагментов: {len(clips)}\n"
-            f"Источников: "
-            f"{len(self.sources) if self.sources else 1}\n"
-            f"Длительность: {timestamp(duration)}\n"
-            f"Кодировщик: {self.encoder.currentText()}\n\n"
-            "Будет создан отдельный MP4-файл.\n"
-            "Оригиналы останутся без изменений.\n\n"
-            "Начать рендеринг?",
-        )
+            if not path:
+                return
 
-        if answer != QMessageBox.Yes:
-            return
+            if not path.lower().endswith(".mp4"):
+                path += ".mp4"
+
+            if Path(path).exists():
+                self.error(
+                    "Выберите новое имя файла.\n"
+                    "Существующие видео не перезаписываются."
+                )
+                return
+
+        if not auto:
+            answer = QMessageBox.question(
+                self,
+                "Начать монтаж?",
+                f"Фрагментов: {len(clips)}\n"
+                f"Источников: "
+                f"{len(self.sources) if self.sources else 1}\n"
+                f"Длительность: {timestamp(duration)}\n"
+                f"Кодировщик: {self.encoder.currentText()}\n"
+                + (
+                    f"Режим: Влог "
+                    f"({resolution}p)\n\n"
+                    if vlog_mode
+                    else "\n"
+                )
+                +
+                "Будет создан отдельный MP4-файл.\n"
+                "Оригиналы останутся без изменений.\n\n"
+                "Начать рендеринг?",
+            )
+
+            if answer != QMessageBox.Yes:
+                return
 
         self.editor.player.pause()
 
@@ -1214,9 +1746,50 @@ class RenderPanel(QWidget):
             clips,
             path,
             self.encoder.currentData(),
-            self.resolution.currentData(),
+            resolution,
             self.quality.currentData(),
             sources=self.sources,
+            vlog_options=(
+                {
+                    "captions": bool(
+                        getattr(
+                            self.editor,
+                            "vlog_captions",
+                            True,
+                        )
+                    ),
+                    "transitions": bool(
+                        getattr(
+                            self.editor,
+                            "vlog_transitions",
+                            True,
+                        )
+                    ),
+                    "music": bool(
+                        getattr(
+                            self.editor,
+                            "vlog_music",
+                            True,
+                        )
+                    ),
+                    "music_volume": int(
+                        getattr(
+                            self.editor,
+                            "vlog_music_volume",
+                            22,
+                        )
+                    ),
+                }
+                if vlog_mode
+                else {}
+            ),
+            normalize_audio=bool(
+                getattr(
+                    self.editor,
+                    "normalize_audio",
+                    True,
+                )
+            ),
         )
 
         self.worker.limit_seconds = strict_limit
@@ -1245,6 +1818,13 @@ class RenderPanel(QWidget):
         )
 
         self.worker.start()
+
+    def auto_render(self):
+        self._auto_render = True
+        try:
+            self.start_render()
+        finally:
+            self._auto_render = False
 
     def stop_render(self):
         if self.worker:
